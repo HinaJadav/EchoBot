@@ -70,7 +70,7 @@ Each project is **standalone** (own `package.json`, own copy of `audio.ts`). Run
 
 ## Git commits
 
-- Commit as me: always use `--author="Hina Jadav <erhinajadav@gmail.com>"` (the cloud container's git identity is "Claude", so don't rely on it).
+- Commit as me: always use `--author="Hina Jadav <105739881+HinaJadav@users.noreply.github.com>"` (the cloud container's git identity is "Claude", so don't rely on it).
 - Do NOT add `Co-Authored-By:`, `Claude-Session:` or any other Claude/AI attribution lines to commit messages or PR descriptions.
 - Commit messages: short, present tense, describe what changed (e.g. "Add VAD end-of-turn detection").
 
