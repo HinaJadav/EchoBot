@@ -1,0 +1,21 @@
+{
+  "name": "lesson5-echo-bot",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "tsx --env-file=.env server.ts",
+    "mock": "tsx mock-server.ts",
+    "start:mock": "tsx --env-file=.env.mock server.ts",
+    "test:caller": "tsx test-caller.ts"
+  },
+  "dependencies": {
+    "onnxruntime-node": "^1.20.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

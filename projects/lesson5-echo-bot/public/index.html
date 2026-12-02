@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>ClinicDesk echo bot</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    #log { white-space: pre-wrap; font-size: 14px; line-height: 1.5; }
+    .caller { color: #0b5394; } .bot { color: #38761d; } .meta { color: #888; font-size: 12px; }
+    button { font-size: 16px; padding: .5rem 1rem; }
+  </style>
+</head>
+<body>
+  <h2>ClinicDesk echo bot</h2>
+  <button id="start">Start call</button>
+  <button id="stop" disabled>End call</button>
+  <p id="status">Idle</p>
+  <div id="log"></div>
+
+  <script type="module">
+    let ws, ctx, stream, player;
+    const $ = (id) => document.getElementById(id);
+    const add = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; $("log").append(d); };
+
+    $("start").onclick = async () => {
+      ws = new WebSocket(`ws://${location.host}/browser`);
+      ws.binaryType = "arraybuffer";
+      await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      ctx = new AudioContext();
+      await ctx.audioWorklet.addModule("mic-processor.js");
+      await ctx.audioWorklet.addModule("player-processor.js");
+
+      // mic → server
+      const mic = new AudioWorkletNode(ctx, "mic-processor", { processorOptions: { targetRate: 16000 } });
+      mic.port.onmessage = (e) => { if (ws.readyState === WebSocket.OPEN) ws.send(e.data); };
+      ctx.createMediaStreamSource(stream).connect(mic);
+
+      // server → speaker
+      player = new AudioWorkletNode(ctx, "player-processor", { outputChannelCount: [1] });
+      player.connect(ctx.destination);
+      player.port.onmessage = (e) => {
+        if (e.data === "drained") ws.send(JSON.stringify({ type: "playback_done" }));
+      };
+
+      ws.onmessage = (e) => {
+        if (typeof e.data !== "string") { player.port.postMessage(e.data, [e.data]); return; } // bot audio
+        const msg = JSON.parse(e.data);
+        if (msg.type === "clear") { player.port.postMessage("clear"); add("meta", "— interrupted —"); }
+        if (msg.type === "transcript") add("caller", `You: ${msg.text}`);
+        if (msg.type === "reply") add("bot", `Bot: ${msg.text}`);
+        if (msg.type === "latency") add("meta", `stt ${msg.stt} · llm ${msg.llm} · sentence ${msg.firstSentence} · tts ${msg.tts} → ${msg.realTotal} ms`);
+      };
+
+      $("status").textContent = "In call. Speak, and try interrupting the bot.";
+      $("start").disabled = true; $("stop").disabled = false;
+    };
+
+    $("stop").onclick = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      await ctx.close();
+      ws.close();
+      $("status").textContent = "Call ended. The server printed a latency summary.";
+      $("start").disabled = false; $("stop").disabled = true;
+    };
+  </script>
+</body>
+</html>

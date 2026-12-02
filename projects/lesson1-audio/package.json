@@ -1,0 +1,10 @@
+{
+  "name": "lesson1-audio",
+  "private": true,
+  "scripts": {
+    "test": "node --import tsx --test audio.test.ts",
+    "tone": "tsx tone.ts",
+    "rates": "tsx rates.ts"
+  },
+  "devDependencies": { "@types/node": "^22.0.0", "tsx": "^4.19.0", "typescript": "^5.6.0" }
+}

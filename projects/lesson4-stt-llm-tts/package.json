@@ -1,0 +1,19 @@
+{
+  "name": "lesson4-stt-llm-tts",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "stt": "tsx --env-file=.env stt-test.ts",
+    "tts": "tsx --env-file=.env tts-test.ts",
+    "chat": "tsx --env-file=.env chat.ts",
+    "pipeline": "tsx --env-file=.env pipeline.ts",
+    "mock": "tsx mock-server.ts",
+    "chat:mock": "tsx --env-file=.env.mock chat.ts",
+    "pipeline:mock": "tsx --env-file=.env.mock pipeline.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<body>
+  <button id="start">Start talking</button>
+  <button id="stop" disabled>Stop</button>
+  <p id="status">Idle</p>
+
+  <script type="module">
+    let ws, ctx, stream;
+    const status = (t) => (document.getElementById("status").textContent = t);
+
+    document.getElementById("start").onclick = async () => {
+      // 1. Open the WebSocket and wait until it is connected
+      ws = new WebSocket(`ws://${location.host}/browser`);
+      ws.binaryType = "arraybuffer";
+      await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
+
+      // 2. Ask for the microphone
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+
+      // 3. Build the audio graph: mic → worklet
+      ctx = new AudioContext();                       // usually 48000 Hz
+      await ctx.audioWorklet.addModule("mic-processor.js");
+      const source = ctx.createMediaStreamSource(stream);
+      const node = new AudioWorkletNode(ctx, "mic-processor", {
+        processorOptions: { targetRate: 16000 },
+      });
+
+      // 4. Every 20 ms chunk from the worklet goes straight to the server
+      node.port.onmessage = (e) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(e.data);
+      };
+      source.connect(node);
+
+      status(`Recording (mic at ${ctx.sampleRate} Hz → sending 16000 Hz)`);
+      document.getElementById("start").disabled = true;
+      document.getElementById("stop").disabled = false;
+    };
+
+    document.getElementById("stop").onclick = async () => {
+      stream.getTracks().forEach((t) => t.stop());     // turn the mic off (browser icon goes away)
+      await ctx.close();
+      ws.close();                                      // server saves the WAV on close
+      status("Stopped. Check the server for out-N.wav");
+      document.getElementById("start").disabled = false;
+      document.getElementById("stop").disabled = true;
+    };
+  </script>
+</body>
+</html>

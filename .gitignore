@@ -1,0 +1,5 @@
+node_modules/
+.env
+*.wav
+!**/speech-sample.wav
+package-lock.json

@@ -1,0 +1,10 @@
+{
+  "name": "lesson3-vad",
+  "private": true,
+  "scripts": {
+    "start": "tsx server.ts",
+    "compare": "tsx compare-vad.ts"
+  },
+  "dependencies": { "onnxruntime-node": "^1.20.0", "ws": "^8.18.0" },
+  "devDependencies": { "@types/node": "^22.0.0", "@types/ws": "^8.5.12", "tsx": "^4.19.0", "typescript": "^5.6.0" }
+}
