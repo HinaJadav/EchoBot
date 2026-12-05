@@ -11,13 +11,13 @@
 </head>
 <body>
   <h2>ClinicDesk echo bot</h2>
-  <button id="start">Connect</button>
-  <button id="stop" disabled>Disconnect</button>
+  <button id="start">Start call</button>
+  <button id="stop" disabled>End call</button>
   <p id="status">Idle</p>
   <div id="log"></div>
 
   <script type="module">
-    let ws;
+    let ws, ctx, stream, sent = 0;
     const $ = (id) => document.getElementById(id);
     const log = (t) => { $("log").textContent += t + "\n"; };
 
@@ -26,19 +26,33 @@
       ws = new WebSocket(`ws://${location.host}/browser`);
       ws.binaryType = "arraybuffer";
       await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
-      $("status").textContent = "Connected";
-
-      // 2. Show every message the server sends
       ws.onmessage = (e) => log(`server → ${typeof e.data === "string" ? e.data : e.data.byteLength + " bytes"}`);
-      ws.onclose = () => { $("status").textContent = "Disconnected"; };
 
-      // 3. Say hello back (a text message)
-      ws.send(JSON.stringify({ type: "hello", from: "browser" }));
+      // 2. Ask for the microphone (only works on localhost or https)
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+
+      // 3. Audio graph: mic → our worklet (Float32 48 kHz → Int16 16 kHz, 320-sample chunks)
+      ctx = new AudioContext();
+      await ctx.audioWorklet.addModule("mic-processor.js");
+      const mic = new AudioWorkletNode(ctx, "mic-processor", { processorOptions: { targetRate: 16000 } });
+
+      // 4. Each 20 ms chunk (640 bytes) goes straight to the server
+      mic.port.onmessage = (e) => {
+        if (ws.readyState === WebSocket.OPEN) { ws.send(e.data); sent++; }
+      };
+      ctx.createMediaStreamSource(stream).connect(mic);
+
+      $("status").textContent = `Recording: mic at ${ctx.sampleRate} Hz → sending 16000 Hz`;
       $("start").disabled = true; $("stop").disabled = false;
     };
 
-    $("stop").onclick = () => {
-      ws.close();
+    $("stop").onclick = async () => {
+      stream.getTracks().forEach((t) => t.stop());   // mic off
+      await ctx.close();
+      ws.close();                                    // server saves out-N.wav on close
+      $("status").textContent = `Stopped. Sent ${sent} chunks (${(sent / 50).toFixed(1)} s). Check the server for out-N.wav`;
       $("start").disabled = false; $("stop").disabled = true;
     };
   </script>
