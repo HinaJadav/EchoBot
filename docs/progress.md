@@ -1,0 +1,62 @@
+# Progress: echobot/ build plan
+
+`echobot/` is my from-scratch rebuild of the echo bot (the reference is `projects/lesson5-echo-bot`).
+One step = one small change (≤ 80 lines) + one concept + one check I run myself + one commit.
+
+Status: ✅ done · ▶ next · ⬜ later
+
+## Phase A: Audio in (browser → server)
+
+| #   | Step                        | I learn                                                        | Check it works                                  | Status |
+| --- | --------------------------- | -------------------------------------------------------------- | ----------------------------------------------- | ------ |
+| 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ✅     |
+| 1   | Mic → server → WAV          | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 20 ms frames, WAV | `out-N.wav` plays my voice at normal speed      | ✅     |
+
+## Phase B: Hearing turns (VAD)
+
+| #   | Step                        | I learn                                                         | Check it works                                    | Status |
+| --- | --------------------------- | --------------------------------------------------------------- | ------------------------------------------------- | ------ |
+| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ▶      |
+| 3   | Silero VAD                  | ONNX model loaded once, per-call state, 64 context samples      | log prints speech probability 0..1 while talking  | ⬜     |
+| 4   | End-of-turn                 | speech start/end, `END_SILENCE_MS`, pre-roll                    | one `utt-N.wav` per sentence, first word not cut  | ⬜     |
+
+## Phase C: Understand and reply (one turn at a time, mock first)
+
+| #   | Step                        | I learn                                                        | Check it works                                   | Status |
+| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
+| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock              | mock server answers STT / LLM / TTS requests     | ⬜     |
+| 6   | STT (REST)                  | sending a WAV, reading the transcript                          | each utterance prints its text                   | ⬜     |
+| 7   | LLM chat with history       | messages array, system prompt, history per call                | bot replies in text, remembers the last turn     | ⬜     |
+| 8   | LLM tool loop               | tool call → validate args → run → send result back             | "what time do you open?" uses `getClinicInfo`    | ⬜     |
+| 9   | TTS (REST) + browser player | audio back over the socket, player worklet                     | I hear the reply in the browser                  | ⬜     |
+
+## Phase D: Real-time (streaming)
+
+| #   | Step                        | I learn                                                        | Check it works                                   | Status |
+| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
+| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost   | ⬜     |
+| 11  | Streaming LLM + sentence split | SSE, half lines, `choices: []`, speak sentence 1 early      | TTS starts before the LLM finishes               | ⬜     |
+| 12  | Streaming TTS               | audio chunks while TTS is still generating                     | first audio arrives sooner than step 9           | ⬜     |
+| 13  | Streaming STT + REST fallback | open/close per turn, fall back when it fails                 | kill the stream → turn still works via REST      | ⬜     |
+
+## Phase E: Barge-in
+
+| #   | Step                        | I learn                                                        | Check it works                                   | Status |
+| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
+| 14  | Barge-in                    | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once | ⬜     |
+| 15  | False barge-in guard        | minimum speech time, coughs vs words                           | a cough doesn't interrupt, a word does           | ⬜     |
+
+## Phase F: Measure and go real
+
+| #   | Step                        | I learn                                                        | Check it works                                   | Status |
+| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
+| 16  | Latency per step + test caller | timestamps per step, median and p95, `endSilenceMs`         | report printed after 20 mock turns               | ⬜     |
+| 17  | Real Sarvam keys (ask first) | real errors, real numbers, tuning `END_SILENCE_MS`            | median/p95 from 20+ real turns in 3 languages    | ⬜     |
+
+Phase 0 is done when the checklist at the end of `docs/lessons/lesson-05-echo-bot.md` is ticked.
+
+## Phase 1 (after Phase 0): the phone
+
+- Browser mic/player → telephony WebSocket (μ-law 8 kHz, base64 JSON, provider `clear` event).
+- `getClinicInfo` → real booking tools backed by the database (transaction + row lock + unique constraint).
+- Steps get planned here before Phase 1 starts.

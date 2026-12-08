@@ -4,6 +4,7 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
 
 ## How we work
 
+- Starting a new project or architecture: first write its plan in `docs/progress.md`: phases, then numbered steps. Each step = one change (≤ 80 lines), the concept I learn, and how I check it works. Agree the plan, then build one step at a time and mark it ✅ when done.
 - Agree the approach before building anything beyond a contained bug fix. Direct instructions ("add X", "fix Y") don't need re-confirming.
 - Write at most 80 lines of code per step, then stop and let me review before continuing.
 - Small edits, not rewrites. Prefer plain, readable code like the existing code: no clever one-liners or dense chained expressions.
@@ -69,13 +70,14 @@ Debug habit: save a WAV at every stage and listen.
 
 - Lessons 1–5 written; all projects type-check; Lesson 1 tests pass; Lessons 4–5 tested only against `mock-server.ts`.
 - Not yet tested with real Sarvam APIs: REST and streaming STT/TTS, and whether Sarvam's LLM streams tool calls in the standard OpenAI format. If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
-- `echobot/` is my from-scratch rebuild of the echo bot, one step per commit (step 0: page + WebSocket hello; step 1: mic → server → WAV).
+- `echobot/` is my from-scratch rebuild of the echo bot, one step per commit; plan and current step in `docs/progress.md`.
 - Next: run the echo bot with real keys, collect median/p95 over 20+ turns, tune `END_SILENCE_MS`, then Phase 1 (telephony WebSocket + real booking tools).
 
 ## Routing table
 
 | When looking for                                             | Look into                                                             |
 | ------------------------------------------------------------ | --------------------------------------------------------------------- |
+| Where I am, the phase/step plan, what's next                 | `docs/progress.md`                                                    |
 | Phase 0 plan: schedule, topics, 15 interview questions       | `docs/phase0-guide.md`                                                |
 | Context for a lesson project (read before changing it)       | `docs/lessons/lesson-01..05-*.md`                                     |
 | PCM, WAV, μ-law, resampling + unit tests                     | `projects/lesson1-audio`                                              |
