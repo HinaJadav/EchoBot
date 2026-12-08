@@ -1,81 +1,96 @@
-# CLAUDE.md: ClinicDesk AI, Phase 0 (voice pipeline learning)
+# CLAUDE.md
 
-## Who I am and what this is
+EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls and books appointments in Gujarati, Hindi and English). I learn the voice pipeline by building it step by step, ending with a browser echo bot: mic → VAD → STT → LLM → TTS → speaker, with barge-in and latency logs. I'll explain this code in interviews, so I must understand every line.
 
-- I'm Hina, pipeline lead for **ClinicDesk AI**: a voice agent that answers clinic phone calls and books appointments, in Gujarati, Hindi and English.
-- This repo is **Phase 0: learning the voice pipeline** by building it step by step, ending with a browser **echo bot** (mic → VAD → STT → LLM → TTS → speaker, with barge-in and latency logs).
-- I'm learning. I want to understand every line, not just get working code. I'll explain this code in job interviews.
+## How we work
 
-## How to help me
+- Agree the approach before building anything beyond a contained bug fix. Direct instructions ("add X", "fix Y") don't need re-confirming.
+- Write at most 80 lines of code per step, then stop and let me review before continuing.
+- Small edits, not rewrites. Prefer plain, readable code like the existing code: no clever one-liners or dense chained expressions.
+- Teach, don't just do: explain each new part in simple English, with the "why" and the failure mode. If I ask "what is this?", explain from zero with a small example.
+- When I ask to explain a whole concept, write `docs/notes/<topic>.md`: from-scratch explanation, code examples, interview / output-based questions with answers, cheat sheet (same style as `docs/lessons/`).
+- Record project learnings in `docs/`, not in personal memory. If a lesson is wrong or outdated, tell me and fix both the code and the lesson.
+- Before writing a cause or a fix into any doc, run the command that proves it. A wrong explanation in docs is worse than none.
+- Never `git commit` or `git push` on your own. Edit files, then stop. I drive git in three separate steps, one word each; do only the step I asked for, then wait:
+  - "commit note" → reply with the commit message only, one line, nothing else. Also end every finished step with this line unasked, so I can review and say "commit".
+  - "commit" → make that commit. Reply with one short line.
+  - "push" → push it. Reply with one short line.
+- Start every fix or explanation with two lines, each one simple sentence:
+  - `PROBLEM: "..."`: what is wrong.
+  - `SOLUTION: "..."`: what fixes it.
+- End every step with a command I can run myself to watch it work, plus the real output you got. Prove the failure path too, not only the happy one.
+- Keep replies short. Use a small example or diagram instead of paragraphs. Don't restate the diff or add next-step menus I didn't ask for.
+- Ask before: adding a dependency, changing a provider, restructuring folders, or anything that uses a real API key or costs money (Sarvam etc.).
 
-- **Teach, don't just do.** When you write or change code, explain what each new part does and why, in simple English. If I ask "what is this?", explain from zero with a small example.
-- **Keep chat answers short and clear.** Use a small example or diagram instead of long paragraphs.
-- **When I ask to explain a whole concept** (not a quick question), write a guide in `docs/notes/<topic>.md`: from-scratch explanation, code examples, interview / output-based questions with answers, and a cheat sheet. Same style as `docs/lessons/`.
-- **Small steps.** Change one thing, run it, check it, then the next. Don't rewrite whole files when a small edit will do.
-- **Ask before** adding a new dependency, changing a provider, or restructuring folders.
-- If something in the lessons is wrong or outdated, tell me and fix both the code and the lesson.
+## Done means
 
-## Folder map
+- `npx tsc --noEmit` passes in every project you touched.
+- `npm test` passes in `projects/lesson1-audio` if you touched audio code there.
+- The project runs (against `mock-server.ts` where there is one), and you show the real output.
+- Say what you could not verify (e.g. no real Sarvam key, no mic or speaker in the cloud container).
 
-```
-docs/phase0-guide.md          original Phase 0 plan (schedule, topics, 15 interview questions)
-docs/lessons/lesson-01..05    my lessons: read these for context before changing a project
-docs/notes/                   new concept guides go here
-projects/lesson1-audio        PCM, WAV, μ-law, resampling + unit tests
-projects/lesson2-mic-server   browser mic → WebSocket → out-N.wav
-projects/lesson3-vad          Silero VAD + end-of-turn → one WAV per utterance
-projects/lesson4-stt-llm-tts  Sarvam STT/TTS adapters, LLM tool loop, timed offline pipeline
-projects/lesson5-echo-bot     the live echo bot (Phase 0 milestone): main project from now on
-```
+## Rules
 
-Each project is **standalone** (own `package.json`, own copy of `audio.ts`). Run commands from inside that project's folder.
-
-## Tech stack and commands
-
-- Node.js 20+, TypeScript, run with `tsx` (no build step). Windows machine; use commands that work in PowerShell / VS Code terminal.
-- Libraries: `ws` (WebSockets), `onnxruntime-node` (Silero VAD). HTTP calls use built-in `fetch`.
-- Install: `npm install` in the project folder.
-- Type-check: `npx tsc --noEmit`. **Run it after every code change.**
-- Lesson 1 tests: `npm test` in `projects/lesson1-audio`.
-- Echo bot: `npm start` (real services, needs `.env`), or without keys: `npm run mock` + `npm run start:mock` + `npm run test:caller`.
-
-## Audio rules (most bugs break one of these)
-
-| Where | Format |
-|---|---|
-| Inside the pipeline | **PCM16, mono, 16 kHz, little-endian**, `Int16Array` |
-| Frames from the mic | 20 ms = 320 samples = 640 bytes |
-| Silero VAD | 512-sample chunks (32 ms) + 64 context samples + per-call state |
-| Phone (Phase 1) | μ-law, 8 kHz, base64 in JSON; ask TTS for 8 kHz `mulaw` directly |
-| Browser | Float32 −1..1 at 48 kHz; worklets convert |
-
-- Wrong speed or pitch = sample rate mismatch. Loud static = wrong encoding or byte order.
-- Buffer → Int16Array: copy first if `byteOffset` might be odd (see `bufferToInt16`).
-- Clamp before storing into `Int16Array` (it wraps, it doesn't clamp).
-- **Debug habit: save a WAV at every stage and listen.**
-
-## Architecture rules
-
-- Every provider (STT, TTS, LLM) sits behind an interface in `providers.ts`; one adapter class per provider. Never call a provider directly from the session logic.
+- Node.js 20+, TypeScript, run with `tsx` (no build step). Libraries: `ws`, `onnxruntime-node` (Silero VAD); HTTP with built-in `fetch`.
+- Each project is standalone (own `package.json`, own copy of `audio.ts`). Run commands from inside that project's folder.
+- Every provider (STT, TTS, LLM) sits behind an interface in `providers.ts`, one adapter class per provider. Session logic never calls a provider directly.
 - One WebSocket = one `CallSession`; no per-call data in globals. Load the VAD model once; one VAD state per call.
 - Process audio frames in order (promise queue).
 - The LLM never writes data. It requests a tool; our code validates and runs it (Phase 1: DB transaction + row lock + unique constraint for bookings).
 - Barge-in must stop all three: LLM (`AbortController`), TTS stream, and playback (`clear`).
-- Measure latency per step on every turn; report median and p95 including `endSilenceMs`.
-- Streaming STT must fall back to REST if it fails. A provider error must never leave the caller in silence.
+- Measure latency per step on every turn; report median and p95, including `endSilenceMs`.
+- Streaming STT falls back to REST if it fails. A provider error must never leave the caller in silence.
+- Keys live only in `.env` (gitignored); `.env.example` holds placeholders. Never print, hard-code or commit keys.
+- Commits: author `Hina Jadav <hina212002@gmail.com>` (pass `--author`, the container's git identity is "Claude"); no Claude/AI attribution lines (`Co-Authored-By:`, `Claude-Session:`). Short, present-tense messages.
+- Windows machine: give commands that work in PowerShell / the VS Code terminal.
 
-## Secrets
+## Audio formats
 
-- API keys live only in `.env` (copy from `.env.example`). Never print them, hard-code them, or commit `.env`.
+| Where                | Format                                                                 |
+| -------------------- | ---------------------------------------------------------------------- |
+| Inside the pipeline  | **PCM16, mono, 16 kHz, little-endian**, `Int16Array`                   |
+| Frames from the mic  | 20 ms = 320 samples = 640 bytes                                        |
+| Silero VAD           | 512-sample chunks (32 ms) + 64 context samples + per-call state        |
+| Phone (Phase 1)      | μ-law, 8 kHz, base64 in JSON; ask TTS for 8 kHz `mulaw` directly       |
+| Browser              | Float32 −1..1 at 48 kHz; worklets convert                              |
 
-## Git commits
+Debug habit: save a WAV at every stage and listen.
 
-- Commit as me: always use `--author="Hina Jadav <hina212002@gmail.com>"` (the cloud container's git identity is "Claude", so don't rely on it).
-- Do NOT add `Co-Authored-By:`, `Claude-Session:` or any other Claude/AI attribution lines to commit messages or PR descriptions.
-- Commit messages: short, present tense, describe what changed (e.g. "Add VAD end-of-turn detection").
+## Traps (each fails silently)
 
-## Current status
+- Wrong speed or pitch = sample-rate mismatch. Loud static = wrong encoding or byte order.
+- `Buffer` → `Int16Array`: copy first if `byteOffset` might be odd (see `bufferToInt16`).
+- `Int16Array` wraps, it doesn't clamp: clamp to −32768..32767 before storing.
+- Tool-call `arguments` is a JSON **string** that streams in pieces: join all pieces, then `JSON.parse` inside `try`.
+- SSE chunks can cut a line in half: buffer until `\n` before parsing.
+- The last streaming chunk can have `choices: []` (usage only): guard before reading `choices[0]`.
 
-- Lessons 1–5 written. All projects type-check; Lesson 1 tests pass; Lessons 4–5 tested only against `mock-server.ts`.
-- **Not yet tested with real Sarvam APIs:** REST STT/TTS, streaming STT/TTS, and whether Sarvam's LLM returns streaming tool calls in the standard OpenAI format. If a real call fails, read the provider's error message first, check docs.sarvam.ai, then fix the adapter (and the mock, so they match).
+## Status
+
+- Lessons 1–5 written; all projects type-check; Lesson 1 tests pass; Lessons 4–5 tested only against `mock-server.ts`.
+- Not yet tested with real Sarvam APIs: REST and streaming STT/TTS, and whether Sarvam's LLM streams tool calls in the standard OpenAI format. If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
+- `echobot/` is my from-scratch rebuild of the echo bot, one step per commit (step 0: page + WebSocket hello; step 1: mic → server → WAV).
 - Next: run the echo bot with real keys, collect median/p95 over 20+ turns, tune `END_SILENCE_MS`, then Phase 1 (telephony WebSocket + real booking tools).
+
+## Routing table
+
+| When looking for                                             | Look into                                                             |
+| ------------------------------------------------------------ | --------------------------------------------------------------------- |
+| Phase 0 plan: schedule, topics, 15 interview questions       | `docs/phase0-guide.md`                                                |
+| Context for a lesson project (read before changing it)       | `docs/lessons/lesson-01..05-*.md`                                     |
+| PCM, WAV, μ-law, resampling + unit tests                     | `projects/lesson1-audio`                                              |
+| Browser mic → WebSocket → WAV                                | `projects/lesson2-mic-server`                                         |
+| Silero VAD + end-of-turn                                     | `projects/lesson3-vad`                                                |
+| Sarvam STT/TTS adapters, LLM tool loop, timed offline turn   | `projects/lesson4-stt-llm-tts`                                        |
+| The live echo bot (main project): barge-in, latency          | `projects/lesson5-echo-bot`                                           |
+| How to run a project and fix common errors                   | that project's `README.md`                                            |
+| My step-by-step rebuild of the echo bot                      | `echobot/`                                                            |
+| Telephony providers for a real phone number (Phase 1)        | `docs/notes/telephony-options.md`                                     |
+| Why OpenAI-compatible first, LLM layers, what LiveKit replaces | `docs/notes/llm-adapters-and-livekit.docx`                          |
+| Raw-HTTP LLM calls, level by level                           | `HinaJadav/Learn-LLM`                                                 |
+
+## Keeping this file useful
+
+- A mistake a rule would have prevented → propose the rule here.
+- Had to explore to find something → propose a routing row.
+- Only facts needed in every session belong here; the rest goes in `docs/`.
