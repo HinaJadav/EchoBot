@@ -42,7 +42,7 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
 - Measure latency per step on every turn; report median and p95, including `endSilenceMs`.
 - Streaming STT falls back to REST if it fails. A provider error must never leave the caller in silence.
 - Keys live only in `.env` (gitignored); `.env.example` holds placeholders. Never print, hard-code or commit keys.
-- Commits: author `Hina Jadav <hina212002@gmail.com>` (pass `--author`, the container's git identity is "Claude"); no Claude/AI attribution lines (`Co-Authored-By:`, `Claude-Session:`). Short, present-tense messages.
+- Commits: author **and** committer `Hina Jadav <hina212002@gmail.com>`. The container's git identity is "Claude", and `--author` alone still leaves Claude as committer on GitHub, so commit with `git -c user.name="Hina Jadav" -c user.email="hina212002@gmail.com" commit -m "..."`. No Claude/AI attribution lines (`Co-Authored-By:`, `Claude-Session:`). Short, present-tense messages.
 - Windows machine: give commands that work in PowerShell / the VS Code terminal.
 
 ## Audio formats
