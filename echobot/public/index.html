@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <body>
+    <h1>EchoBot</h1>
+    <p id="status">connecting...</p>
+    <script>
+      const statusEl = document.getElementById("status");
+      // Same host and port as the page, but the ws:// protocol.
+      const socket = new WebSocket("ws://" + location.host);
+
+      socket.onopen = () => {
+        statusEl.textContent = "connected";
+        socket.send(JSON.stringify({ type: "hello", from: "browser" }));
+      };
+
+      socket.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        statusEl.textContent = "connected as call " + msg.callId;
+      };
+
+      socket.onclose = () => {
+        statusEl.textContent = "disconnected";
+      };
+    </script>
+  </body>
+</html>

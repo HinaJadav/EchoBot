@@ -9,8 +9,8 @@ Status: ✅ done · ▶ next · ⬜ later
 
 | #   | Step                        | I learn                                                        | Check it works                                  | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ----------------------------------------------- | ------ |
-| 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ▶      |
-| 1   | Mic → server → WAV          | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 20 ms frames, WAV | `out-N.wav` plays my voice at normal speed      | ⬜     |
+| 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ✅     |
+| 1   | Mic → server → WAV          | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 20 ms frames, WAV | `out-N.wav` plays my voice at normal speed      | ▶      |
 
 ## Phase B: Hearing turns (VAD)
 

@@ -9,6 +9,10 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
 - Write at most 80 lines of code per step, then stop and let me review before continuing.
 - Small edits, not rewrites. Prefer plain, readable code like the existing code: no clever one-liners or dense chained expressions.
 - Teach, don't just do: explain each new part in simple English, with the "why" and the failure mode. If I ask "what is this?", explain from zero with a small example.
+- After each step, explain it in three layers:
+  - **Code concepts**: each new API or language feature in the step (e.g. `http.createServer`, `ws.on("message")`, `JSON.parse` in `try`), what it does and why we need it here.
+  - **How I thought**: the order I built things in and the reason for each choice, including the simpler option I rejected and why.
+  - **Flow**: a small diagram of how the files and parts connect at runtime (who calls whom, which data goes where), then one message traced end to end.
 - When I ask to explain a whole concept, write `docs/notes/<topic>.md`: from-scratch explanation, code examples, interview / output-based questions with answers, cheat sheet (same style as `docs/lessons/`).
 - Record project learnings in `docs/`, not in personal memory. If a lesson is wrong or outdated, tell me and fix both the code and the lesson.
 - Before writing a cause or a fix into any doc, run the command that proves it. A wrong explanation in docs is worse than none.
@@ -27,12 +31,14 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
 
 - `npx tsc --noEmit` passes in every project you touched.
 - `npm test` passes in `projects/lesson1-audio` if you touched audio code there.
+- `npm run check` passes in `echobot/` (tsc + ESLint + Prettier + Vitest). Every step adds tests for its pure logic, and you break the code once to show a test fails.
 - The project runs (against `mock-server.ts` where there is one), and you show the real output.
 - Say what you could not verify (e.g. no real Sarvam key, no mic or speaker in the cloud container).
 
 ## Rules
 
 - Node.js 20+, TypeScript, run with `tsx` (no build step). Libraries: `ws`, `onnxruntime-node` (Silero VAD); HTTP with built-in `fetch`.
+- `echobot/` only: ESM (`"type": "module"`, `NodeNext`), Node 20.12+ (`import.meta.dirname`, `process.loadEnvFile`). Layout in `echobot/README.md`: one `src/<topic>/` folder per topic, tests next to code, only `src/config.ts` reads `process.env`. Dev tools: ESLint (flat config + `eslint-config-prettier`), Prettier (defaults), Vitest (`src/*.test.ts`). Lesson projects stay CommonJS.
 - Each project is standalone (own `package.json`, own copy of `audio.ts`). Run commands from inside that project's folder.
 - Every provider (STT, TTS, LLM) sits behind an interface in `providers.ts`, one adapter class per provider. Session logic never calls a provider directly.
 - One WebSocket = one `CallSession`; no per-call data in globals. Load the VAD model once; one VAD state per call.
@@ -62,6 +68,7 @@ Debug habit: save a WAV at every stage and listen.
 - Wrong speed or pitch = sample-rate mismatch. Loud static = wrong encoding or byte order.
 - `Buffer` → `Int16Array`: copy first if `byteOffset` might be odd (see `bufferToInt16`).
 - `Int16Array` wraps, it doesn't clamp: clamp to −32768..32767 before storing.
+- ESM + `NodeNext`: relative imports need `.js` even for `.ts` files (`import { x } from "./messages.js"`); without it `tsc` fails with TS2835.
 - Tool-call `arguments` is a JSON **string** that streams in pieces: join all pieces, then `JSON.parse` inside `try`.
 - SSE chunks can cut a line in half: buffer until `\n` before parsing.
 - The last streaming chunk can have `choices: []` (usage only): guard before reading `choices[0]`.
