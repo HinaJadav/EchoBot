@@ -9,14 +9,14 @@ Status: ✅ done · ▶ next · ⬜ later
 
 | #   | Step                        | I learn                                                        | Check it works                                  | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ----------------------------------------------- | ------ |
-| 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ✅     |
-| 1   | Mic → server → WAV          | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 20 ms frames, WAV | `out-N.wav` plays my voice at normal speed      | ✅     |
+| 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ▶      |
+| 1   | Mic → server → WAV          | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 20 ms frames, WAV | `out-N.wav` plays my voice at normal speed      | ⬜     |
 
 ## Phase B: Hearing turns (VAD)
 
 | #   | Step                        | I learn                                                         | Check it works                                    | Status |
 | --- | --------------------------- | --------------------------------------------------------------- | ------------------------------------------------- | ------ |
-| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ▶      |
+| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ⬜     |
 | 3   | Silero VAD                  | ONNX model loaded once, per-call state, 64 context samples      | log prints speech probability 0..1 while talking  | ⬜     |
 | 4   | End-of-turn                 | speech start/end, `END_SILENCE_MS`, pre-roll                    | one `utt-N.wav` per sentence, first word not cut  | ⬜     |
 
