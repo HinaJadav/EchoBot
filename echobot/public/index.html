@@ -1,14 +1,22 @@
 <!doctype html>
 <html>
+  <head>
+    <!-- Without this, a browser may read the UTF-8 bytes of ⚪ and — as windows-1252 → "âšª", "â€”". -->
+    <meta charset="utf-8" />
+    <title>EchoBot</title>
+  </head>
   <body>
     <h1>EchoBot</h1>
     <p id="status">connecting...</p>
     <button id="start" disabled>Start mic</button>
     <button id="stop" disabled>Stop</button>
     <p id="frames">frames sent: 0</p>
+    <p id="turn">⚪ silence — utterances: 0</p>
     <script>
       const statusEl = document.getElementById("status");
       const framesEl = document.getElementById("frames");
+      const turnEl = document.getElementById("turn");
+      let utterances = 0;
       const startButton = document.getElementById("start");
       const stopButton = document.getElementById("stop");
       // Same host as the page. An https page (Codespaces) may only open wss://, else the browser blocks it.
@@ -26,7 +34,14 @@
 
       socket.onmessage = (event) => {
         const msg = JSON.parse(event.data);
-        statusEl.textContent = "connected as call " + msg.callId;
+        if (msg.type === "hello") {
+          statusEl.textContent = "connected as call " + msg.callId;
+        } else if (msg.type === "speech_start") {
+          turnEl.textContent = "🟢 you are speaking";
+        } else if (msg.type === "speech_end") {
+          utterances += 1;
+          turnEl.textContent = "⚪ silence — utterances: " + utterances;
+        }
       };
 
       socket.onclose = () => {

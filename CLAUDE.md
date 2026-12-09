@@ -9,7 +9,7 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
 - Build one **phase** per "next" (no line limit). Inside it, still go step by step: each step's tests pass before the next step starts. Then stop for my review.
 - Small edits, not rewrites. Prefer plain, readable code like the existing code: no clever one-liners or dense chained expressions.
 - Explaining a phase, in this order, all point-wise (no paragraphs, max ~2 lines per point). I know the basic theory, so skip textbook definitions:
-  1. **Flow diagram first**: the whole phase at runtime, browser → server → files, with arrows and data formats.
+  1. **Flow diagram first**: update the interactive architecture page `docs/architecture/echobot.html` (lanes = where code runs; every box clickable with file, function, in/out, key line, why, what fails without it; labelled wires with data formats; a step-by-step trace of the new path; phase filter). Republish it to the artifact (slug `5202726b-4ec9-4616-aca7-7eefe9788578`) and give me the link. In chat, add only a short ASCII summary of the new path.
   2. **Walk the flow**: follow the diagram hop by hop. At each hop: file + function, what the code does (key lines only), why it's done that way, what fails without it.
   3. **Files changed**: a table of each file → new/edited → one line on its job.
   4. **Proof**: commands I can run + real output, including a failure case.
@@ -69,6 +69,7 @@ Debug habit: save a WAV at every stage and listen.
 - Wrong speed or pitch = sample-rate mismatch. Loud static = wrong encoding or byte order.
 - `Buffer` → `Int16Array`: copy first if `byteOffset` might be odd (see `bufferToInt16`).
 - `Int16Array` wraps, it doesn't clamp: clamp to −32768..32767 before storing.
+- Garbled text like `â€”` / `âšª` = UTF-8 read as windows-1252: serve `text/html; charset=utf-8` and put `<meta charset="utf-8">` first in `<head>`.
 - ESM + `NodeNext`: relative imports need `.js` even for `.ts` files (`import { x } from "./messages.js"`); without it `tsc` fails with TS2835.
 - Tool-call `arguments` is a JSON **string** that streams in pieces: join all pieces, then `JSON.parse` inside `try`.
 - SSE chunks can cut a line in half: buffer until `\n` before parsing.
@@ -95,6 +96,7 @@ Debug habit: save a WAV at every stage and listen.
 | The live echo bot (main project): barge-in, latency          | `projects/lesson5-echo-bot`                                           |
 | How to run a project and fix common errors                   | that project's `README.md`                                            |
 | My step-by-step rebuild of the echo bot                      | `echobot/`                                                            |
+| Interactive architecture diagram of `echobot/` (all phases)  | `docs/architecture/echobot.html`                                      |
 | Telephony providers for a real phone number (Phase 1)        | `docs/notes/telephony-options.md`                                     |
 | Why OpenAI-compatible first, LLM layers, what LiveKit replaces | `docs/notes/llm-adapters-and-livekit.docx`                          |
 | Raw-HTTP LLM calls, level by level                           | `HinaJadav/Learn-LLM`                                                 |

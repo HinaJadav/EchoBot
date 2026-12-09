@@ -8,12 +8,14 @@
   },
   "scripts": {
     "start": "tsx src/server.ts",
+    "send-wav": "tsx scripts/send-wav.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "format": "prettier --write .",
     "check": "tsc --noEmit && eslint . && prettier --check . && vitest run"
   },
   "dependencies": {
+    "onnxruntime-node": "^1.31.1",
     "ws": "^8.18.0"
   },
   "devDependencies": {

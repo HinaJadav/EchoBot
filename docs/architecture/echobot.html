@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EchoBot architecture</title>
+<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection and WAV files. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame or of startup, and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a clear engineering schematic, calm, precise.
+   IDEA: a signal-flow patch sheet: lanes = where code runs, wires = data with its format.
+   PICTURE: the full pipeline diagram, clickable boxes, a step-through trace lighting one path.
+   COLOUR and TYPE: ice ground, ink lines, hot pink only for the path being traced; Space Grotesk + Inter.
+   LAYOUT: controls row, diagram + details panel, formats table below; panel drops under on narrow screens. */
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--ink:light-dark(#06222e,#dff1f7);--card:light-dark(#ffffff,#0c3446);--mute:light-dark(#4f6f7b,#8fb3bf);--lane:light-dark(rgba(6,34,46,.045),rgba(223,241,247,.05));--accent:#ff2e7e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+h1{font:700 clamp(28px,4vw,44px)/1.05 "Space Grotesk",system-ui,sans-serif;margin:0 0 8px;text-wrap:balance;max-width:28ch}
+h2{font:700 22px/1.2 "Space Grotesk",system-ui,sans-serif;margin:0 0 10px}
+.lede{margin:0;max-width:70ch;color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin-top:18px}
+.grp{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.grp>span{font-size:14px;color:var(--mute);margin-right:4px}
+button{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 14px;border-radius:8px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible,.node:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:20px;align-items:start}
+@media(max-width:1000px){.main{grid-template-columns:minmax(0,1fr)}}
+.scroll{overflow-x:auto;background:var(--card);border-radius:12px;padding:8px}
+svg.dia{display:block;width:100%;min-width:900px;height:auto;font-family:Inter,system-ui,sans-serif}
+.lanebg{fill:var(--lane)}.lanehd{font:700 12px "Space Grotesk",sans-serif;fill:var(--mute)}
+.node rect{fill:var(--card);stroke:var(--ink);stroke-width:1.5}
+.node .t{font:700 13px "Space Grotesk",sans-serif;fill:var(--ink)}
+.node .s{font-size:11px;fill:var(--mute)}
+.node .ph{font:700 10px Inter,sans-serif;fill:var(--mute)}
+.node{cursor:pointer}.node:hover rect{stroke-width:2.5}
+.node.sel rect{stroke:var(--accent);stroke-width:3}
+.edge path{fill:none;stroke:var(--ink);stroke-width:1.5}
+.edge.event path{stroke:var(--accent);stroke-dasharray:6 4}
+.edge.startup path{stroke:var(--mute);stroke-dasharray:2 4}
+.elbl rect{fill:var(--card)}.elbl text{font-size:11px;fill:var(--ink)}
+.ah-data{fill:var(--ink)}.ah-event{fill:var(--accent)}.ah-startup{fill:var(--mute)}
+.dim{opacity:.18}
+.edge.on path{stroke:var(--accent);stroke-width:3;stroke-dasharray:8 6;animation:flow 1s linear infinite}
+.node.on rect{stroke:var(--accent);stroke-width:3}
+@keyframes flow{to{stroke-dashoffset:-14}}
+@media(prefers-reduced-motion:reduce){.edge.on path{animation:none}}
+.panel{background:var(--card);border-radius:12px;padding:18px 20px}
+.panel .file{font:600 13px ui-monospace,Menlo,Consolas,monospace;color:var(--mute);overflow-wrap:anywhere}
+.panel h3{font:700 20px/1.2 "Space Grotesk",sans-serif;margin:4px 0 12px}
+.panel dl{margin:0;display:grid;gap:8px}
+.panel dt{font-size:13px;font-weight:600;color:var(--mute)}
+.panel dd{margin:0}
+.panel code{font:13px ui-monospace,Menlo,Consolas,monospace;background:var(--lane);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.step{margin-top:12px;min-height:3em;font-size:15px;max-width:80ch}
+.step b{color:var(--accent)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:14px;color:var(--mute);margin-top:10px}
+.legend svg{vertical-align:middle;margin-right:6px}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--card);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--lane)}
+th{font-size:13px;color:var(--mute)}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<section class="band">
+  <h1>One socket, one call: how your voice becomes a sentence file</h1>
+  <p class="lede">EchoBot after Phase A (mic → WAV) and Phase B (VAD + end-of-turn). Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
+  <div class="bar">
+    <div class="grp" id="phases"><span>Phase</span>
+      <button data-ph="all" aria-pressed="true">All</button>
+      <button data-ph="A" aria-pressed="false">A · audio in</button>
+      <button data-ph="B" aria-pressed="false">B · VAD</button>
+    </div>
+    <div class="grp" id="traces"><span>Trace</span>
+      <button data-tr="frame" aria-pressed="false">A frame's journey</button>
+      <button data-tr="startup" aria-pressed="false">Startup + connect</button>
+      <button id="prev" aria-label="Previous step">◀</button>
+      <button id="next" aria-label="Next step">▶</button>
+    </div>
+  </div>
+  <p class="step" id="step" aria-live="polite">Pick a trace, then press ▶ to walk it.</p>
+  <div class="legend">
+    <span><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" stroke="currentColor" stroke-width="1.5"/></svg>audio data</span>
+    <span><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" stroke="#ff2e7e" stroke-width="1.5" stroke-dasharray="6 4"/></svg>event back to the browser</span>
+    <span><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 4" opacity=".6"/></svg>startup / control</span>
+  </div>
+</section>
+
+<section class="band main" style="padding-top:0">
+  <figure style="margin:0">
+    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 840" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files and sending speech events back to the page."></svg></div>
+    <figcaption class="lede" style="margin-top:8px;font-size:14px">Lanes show where code runs. Every wire is labelled with what travels on it.</figcaption>
+  </figure>
+  <aside class="panel" id="panel" aria-live="polite"></aside>
+</section>
+
+<section class="band" style="padding-top:0">
+  <h2>Audio formats along the way</h2>
+  <table class="stack">
+    <thead><tr><th>Hop</th><th>Format</th><th>Size</th></tr></thead>
+    <tbody id="fmt"></tbody>
+  </table>
+</section>
+
+<script>
+{
+const NS = "http://www.w3.org/2000/svg";
+const COL = { B: 20, C1: 410, C2: 700, D: 990 };
+const W = 200, H = 62;
+const row = (r) => 50 + r * 100;
+
+const LANES = [
+  { x: 10, w: 220, t: "BROWSER  (page + audio thread)" },
+  { x: 240, w: 160, t: "WEBSOCKET" },
+  { x: 400, w: 220, t: "SERVER  ·  session" },
+  { x: 690, w: 220, t: "SERVER  ·  VAD (per call)" },
+  { x: 980, w: 220, t: "DISK + CONFIG" },
+];
+
+// Each box: where it runs, what goes in and out, why it exists, what breaks without it.
+const NODES = [
+  { id: "mic", c: "B", r: 0, ph: "A", t: "Microphone", s: "getUserMedia · 48 kHz",
+    file: "public/index.html", fn: "startButton.onclick", in: "your voice", out: "Float32 −1..1, 48 kHz, 128 samples per callback",
+    code: "getUserMedia({ audio: { channelCount: 1, echoCancellation: true } })",
+    why: "Browser gives cleaned, mono mic audio.", fail: "Blocked mic or http (not https / localhost) → no audio at all." },
+  { id: "worklet", c: "B", r: 1, ph: "A", t: "mic-processor.js", s: "FrameMaker: 3 → 1, clamp",
+    file: "public/mic-processor.js + pcm-convert.js", fn: "process() → FrameMaker.push", in: "Float32, 48 kHz", out: "Int16Array(320) = 20 ms at 16 kHz",
+    code: "this.pos += 16000; if (this.pos >= inputRate) addSample(sum / count)",
+    why: "Runs on the audio thread every 2.7 ms; averaging = cheap low-pass before 48→16 kHz.", fail: "Wrong input rate → 3× slow, low voice. No clamp → loud clicks (Int16 wraps)." },
+  { id: "page", c: "B", r: 2, ph: "A", t: "index.html", s: "port.onmessage → send",
+    file: "public/index.html", fn: "worklet.port.onmessage", in: "ArrayBuffer 640 B (transferred)", out: "binary WebSocket message",
+    code: "if (socket.readyState === WebSocket.OPEN) socket.send(event.data)",
+    why: "Page thread owns the socket; worklet can't touch the network.", fail: "Sending on a closed socket throws. ws:// from an https page is blocked (use wss://)." },
+  { id: "ui", c: "B", r: 6, ph: "B", t: "Page status", s: "speaking / silence · count",
+    file: "public/index.html", fn: "socket.onmessage", in: "{type:\"speech_start\"} / {type:\"speech_end\"}", out: "status text",
+    code: "else if (msg.type === \"speech_end\") { utterances += 1; ... }",
+    why: "You see what the server heard, live.", fail: "Without a type switch every message overwrote the call id line." },
+  { id: "http", c: "C1", r: 0, ph: "A", t: "server.ts · HTTP", s: "3 fixed URLs",
+    file: "src/server.ts", fn: "http.createServer", in: "GET /, /mic-processor.js, /pcm-convert.js", out: "file + correct MIME",
+    code: "const entry = PUBLIC_FILES.get(req.url ?? \"\")",
+    why: "A fixed list can never serve /../.env.", fail: "JS sent as text/html → addModule refuses the worklet." },
+  { id: "conn", c: "C1", r: 1, ph: "A", t: "server.ts · wss", s: "1 socket = 1 CallSession",
+    file: "src/server.ts", fn: "wss.on(\"connection\")", in: "WebSocket upgrade", out: "new CallSession(id, deps) + hello",
+    code: "new CallSession(callId, { vadModel, turnOptions, vadDebug, send })",
+    why: "Per-call state lives in the session, deps are passed in.", fail: "Globals → two tabs write into one WAV, one VAD memory." },
+  { id: "onaudio", c: "C1", r: 2, ph: "A", t: "CallSession.onAudio", s: "640 B? · bufferToInt16",
+    file: "src/session/call-session.ts", fn: "onAudio(buf)", in: "Buffer, 640 B", out: "Int16Array(320) → frames[] + queue",
+    code: "if (buf.length !== FRAME_BYTES) { log(...); return }",
+    why: "Validate at the edge; copy because Buffer offset can be odd.", fail: "Odd offset → RangeError. Bad sizes → garbage in the WAV." },
+  { id: "queue", c: "C1", r: 3, ph: "B", t: "Promise queue", s: "one frame at a time",
+    file: "src/session/call-session.ts", fn: "onAudio → this.queue", in: "frame", out: "processFrame(frame), strictly in order",
+    code: "this.queue = this.queue.then(() => this.processFrame(frame)).catch(log)",
+    why: "Silero is async and has memory: order matters.", fail: "Parallel frames finish out of order → wrong VAD state. No .catch → one error stops the queue forever." },
+  { id: "finish", c: "C1", r: 7, ph: "A", t: "CallSession.finish", s: "await queue · reset · save",
+    file: "src/session/call-session.ts", fn: "finish()", in: "stop message or socket close", out: "half sentence + out-N.wav",
+    code: "await this.queue; if (utterance.isCollecting) endUtterance(); detector.reset()",
+    why: "Save only after every queued frame is processed.", fail: "Without reset: stop + close saved an empty utt (bug found in Phase B)." },
+  { id: "rechunk", c: "C2", r: 3, ph: "B", t: "Rechunker", s: "320 → 512 samples",
+    file: "src/vad/rechunker.ts", fn: "push(frame)", in: "Int16Array(320)", out: "0..n chunks of 512, leftover kept",
+    code: "while (start + size <= joined.length) chunks.push(joined.slice(...))",
+    why: "Mic speaks 20 ms; Silero listens in 32 ms.", fail: "Silero throws on any other size." },
+  { id: "silero", c: "C2", r: 4, ph: "B", t: "SileroVad", s: "prob 0..1 · own state",
+    file: "src/vad/silero.ts", fn: "probability(chunk)", in: "64 context + 512 samples, Float32", out: "speech probability 0..1",
+    code: "this.state = out.stateN  // memory for the next chunk",
+    why: "A model hears speech, not just loudness (hiss and clicks stay 0).", fail: "Shared state across calls → mixed memories, wrong probabilities." },
+  { id: "collector", c: "C2", r: 5, ph: "B", t: "UtteranceCollector", s: "pre-roll 17 chunks",
+    file: "src/vad/utterance.ts", fn: "add / start / end", in: "every chunk", out: "one Int16Array per sentence",
+    code: "if (preRoll.length > preRollChunks) preRoll.shift()",
+    why: "speech_start fires ~224 ms late; pre-roll keeps the first word.", fail: "No pre-roll → first word cut off." },
+  { id: "detector", c: "C2", r: 6, ph: "B", t: "TurnDetector", s: "≥0.5 ·200ms / <0.35 ·600ms",
+    file: "src/vad/turn-detector.ts", fn: "update(prob, 32)", in: "probability", out: "speech_start | speech_end | null",
+    code: "if (silenceMs >= endSilenceMs) return \"speech_end\"",
+    why: "Two thresholds (hysteresis) + minimum speech = no flicker, coughs ignored.", fail: "One threshold → start/end flicker around 0.5. No reset of speechMs → coughs add up." },
+  { id: "env", c: "D", r: 0, ph: "A", t: ".env → config.ts", s: "PORT · END_SILENCE_MS",
+    file: "src/config.ts", fn: "loadConfig / readConfig", in: ".env (gitignored)", out: "{ port, endSilenceMs, vadDebug }",
+    code: "readInt(env, \"END_SILENCE_MS\", 600, 100, 5000)",
+    why: "The only file that reads process.env; bad values stop startup.", fail: "Typo silently undefined deep in code; keys leaked if .env committed." },
+  { id: "model", c: "D", r: 4, ph: "B", t: "silero_vad.onnx", s: "loaded once at startup",
+    file: "models/silero_vad.onnx", fn: "loadSileroModel (server.ts top-level await)", in: "2.2 MB file", out: "InferenceSession shared by all calls",
+    code: "const vadModel = await loadSileroModel(...)",
+    why: "Loading is slow; the model is read-only so calls can share it.", fail: "Per-call load → slow connects. Load fails → server must not start." },
+  { id: "utt", c: "D", r: 5, ph: "B", t: "utt-N-K.wav", s: "one file per sentence",
+    file: "recordings/", fn: "endUtterance → writeWav", in: "Int16 sentence", out: "44 B header + PCM16 16 kHz",
+    code: "writeWav(`utt-${callId}-${count}.wav`, samples)",
+    why: "Debug habit: listen to exactly what STT will get (Phase C).", fail: "Wrong header rate → wrong speed and pitch." },
+  { id: "out", c: "D", r: 7, ph: "A", t: "out-N.wav", s: "the whole call",
+    file: "recordings/", fn: "finish → writeWav", in: "all frames[]", out: "WAV of the full call",
+    code: "const frames = this.frames; this.frames = []",
+    why: "Take frames first so a second finish() can't save twice.", fail: "Missing → nothing to compare utterances against." },
+];
+
+// fo / to = shift the start / end point along the box side (px), ly = move the label.
+const EDGES = [
+  { id: "e1", f: "mic", t: "worklet", k: "data", ph: "A", l: "Float32 · 128/call" },
+  { id: "e2", f: "worklet", t: "page", k: "data", ph: "A", l: "640 B, transferred" },
+  { id: "e3", f: "page", t: "onaudio", k: "data", ph: "A", l: "binary 640 B · 50/s", fo: 6, to: 6 },
+  { id: "e4", f: "http", t: "page", k: "startup", ph: "A", l: "GET / + 2 scripts", to: -22 },
+  { id: "e5", f: "page", t: "conn", k: "startup", ph: "A", l: "upgrade → hello", fo: -10 },
+  { id: "e6", f: "conn", t: "onaudio", k: "startup", ph: "A", l: "new CallSession" },
+  { id: "e7", f: "onaudio", t: "queue", k: "data", ph: "B", l: "Int16[320]" },
+  { id: "e8", f: "queue", t: "rechunk", k: "data", ph: "B", l: "in order", ly: -14 },
+  { id: "e9", f: "rechunk", t: "silero", k: "data", ph: "B", l: "512 · 32 ms" },
+  { id: "e10", f: "silero", t: "collector", k: "data", ph: "B", l: "chunk" },
+  { id: "e11", f: "collector", t: "detector", k: "data", ph: "B", l: "prob", fo: -50, to: -50 },
+  { id: "e12", f: "detector", t: "collector", k: "event", ph: "B", l: "start / end", fo: 50, to: 50 },
+  { id: "e13", f: "detector", t: "ui", k: "event", ph: "B", l: "speech_start / speech_end JSON" },
+  { id: "e14", f: "collector", t: "utt", k: "data", ph: "B", l: "sentence", ly: -14 },
+  { id: "e15", f: "model", t: "silero", k: "startup", ph: "B", l: "shared", ly: -14 },
+  { id: "e16", f: "env", t: "http", k: "startup", ph: "A", l: "config at startup" },
+  { id: "e17", f: "page", t: "finish", k: "startup", ph: "A", l: "stop / close", fo: 22 },
+  { id: "e18", f: "finish", t: "out", k: "data", ph: "A", l: "whole call" },
+];
+
+const TRACES = {
+  frame: [
+    { n: ["mic"], e: [], x: "You speak. The browser hands the worklet <b>Float32 at 48 kHz</b>, 128 samples per call (2.7 ms)." },
+    { n: ["mic", "worklet"], e: ["e1"], x: "FrameMaker averages every 3 samples into 1, clamps, and fills <b>320 Int16 = 20 ms at 16 kHz</b>." },
+    { n: ["worklet", "page"], e: ["e2"], x: "postMessage <b>transfers</b> the 640-byte buffer to the page thread (no copy)." },
+    { n: ["page", "onaudio"], e: ["e3"], x: "socket.send: <b>one binary message per frame</b>, 50 per second, over the call's WebSocket." },
+    { n: ["onaudio"], e: [], x: "Rejects anything not 640 B, copies into an Int16Array (odd-offset trap), keeps it in frames[] for out-N.wav." },
+    { n: ["onaudio", "queue"], e: ["e7"], x: "<b>queue = queue.then(processFrame)</b>: this frame waits until the previous one is fully done." },
+    { n: ["queue", "rechunk"], e: ["e8"], x: "Frames of 320 are regrouped into <b>chunks of 512</b>; the leftover waits for the next frame." },
+    { n: ["rechunk", "silero", "model"], e: ["e9", "e15"], x: "64 context + 512 samples → shared model + <b>this call's state</b> → probability 0..1." },
+    { n: ["silero", "collector"], e: ["e10"], x: "The chunk joins the <b>pre-roll</b> (last 524 ms) or the sentence being collected." },
+    { n: ["collector", "detector"], e: ["e11"], x: "≥ 0.5 for 200 ms → <b>speech_start</b>. < 0.35 for END_SILENCE_MS (600) → <b>speech_end</b>." },
+    { n: ["detector", "collector", "ui"], e: ["e12", "e13"], x: "Event: collector starts or ends the sentence; JSON goes back on the same socket and the page updates." },
+    { n: ["collector", "utt"], e: ["e14"], x: "On speech_end the sentence, pre-roll included, is written as <b>utt-N-K.wav</b>." },
+    { n: ["page", "finish", "out"], e: ["e17", "e18"], x: "Stop or close: finish() <b>awaits the queue</b>, saves a half sentence, resets the detector, writes <b>out-N.wav</b>." },
+  ],
+  startup: [
+    { n: ["env"], e: [], x: "npm start: <b>config.ts</b> loads .env and checks PORT, END_SILENCE_MS. A bad value stops the server here." },
+    { n: ["model"], e: [], x: "<b>await loadSileroModel()</b> once, before listening. Every call will share it." },
+    { n: ["env", "http"], e: ["e16"], x: "server.listen(port). The browser opens the page." },
+    { n: ["http", "page"], e: ["e4"], x: "HTTP serves <b>index.html</b>, then the worklet's two JS files (text/javascript)." },
+    { n: ["page", "conn"], e: ["e5"], x: "Page opens <b>wss://</b> (https) or ws:// (localhost). Server answers hello {callId}." },
+    { n: ["conn", "onaudio"], e: ["e6"], x: "<b>new CallSession</b>: own frames, Rechunker, SileroVad state, TurnDetector, pre-roll." },
+  ],
+};
+
+const FORMATS = [
+  ["Mic → worklet", "Float32 −1..1, 48 kHz (or 44.1)", "128 samples / call"],
+  ["Worklet → server", "PCM16 mono 16 kHz, little-endian", "320 samples = 640 B = 20 ms"],
+  ["Server → Silero", "Float32 (÷32768), 64 context + chunk", "512 samples = 32 ms"],
+  ["Server → browser", "JSON text: hello, speech_start, speech_end", "tiny"],
+  ["Disk", "WAV: 44 B header + PCM16 16 kHz", "32 000 B per second"],
+];
+
+const svg = document.getElementById("dia");
+const byId = {};
+for (const n of NODES) {
+  n.x = COL[n.c];
+  n.y = row(n.r);
+  byId[n.id] = n;
+}
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function txt(parent, x, y, cls, s, anchor) {
+  const t = el("text", { x, y, class: cls, "text-anchor": anchor || "start" }, parent);
+  t.textContent = s;
+  return t;
+}
+
+// Arrowheads, one per wire kind.
+const defs = el("defs", {}, svg);
+for (const k of ["data", "event", "startup"]) {
+  const m = el("marker", { id: "ah-" + k, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
+  el("path", { d: "M0,0L10,5L0,10z", class: "ah-" + k }, m);
+}
+
+for (const L of LANES) {
+  el("rect", { x: L.x, y: 6, width: L.w, height: 826, rx: 10, class: "lanebg" }, svg);
+  txt(svg, L.x + 12, 30, "lanehd", L.t);
+}
+
+// Which sides to join: right→left when the target is to the right, etc.
+function route(e) {
+  const a = byId[e.f], b = byId[e.t];
+  const fo = e.fo || 0, to = e.to || 0;
+  if (b.x >= a.x + W) return [{ x: a.x + W, y: a.y + H / 2 + fo }, { x: b.x, y: b.y + H / 2 + to }, "h"];
+  if (b.x + W <= a.x) return [{ x: a.x, y: a.y + H / 2 + fo }, { x: b.x + W, y: b.y + H / 2 + to }, "h"];
+  if (b.y > a.y) return [{ x: a.x + W / 2 + fo, y: a.y + H }, { x: b.x + W / 2 + to, y: b.y }, "v"];
+  return [{ x: a.x + W / 2 + fo, y: a.y }, { x: b.x + W / 2 + to, y: b.y + H }, "v"];
+}
+
+const edgeEls = {}, nodeEls = {};
+for (const e of EDGES) {
+  const [p, q, dir] = route(e);
+  let d;
+  if (dir === "h") {
+    const mx = (p.x + q.x) / 2;
+    d = `M${p.x},${p.y} C${mx},${p.y} ${mx},${q.y} ${q.x},${q.y}`;
+  } else {
+    const my = (p.y + q.y) / 2;
+    d = `M${p.x},${p.y} C${p.x},${my} ${q.x},${my} ${q.x},${q.y}`;
+  }
+  const g = el("g", { class: "edge " + e.k }, svg);
+  el("path", { d, "marker-end": `url(#ah-${e.k})` }, g);
+  edgeEls[e.id] = g;
+  e.lx = (p.x + q.x) / 2;
+  e.lyy = (p.y + q.y) / 2 + (e.ly || 0);
+}
+
+for (const n of NODES) {
+  const g = el("g", { class: "node", tabindex: 0, role: "button", "aria-label": n.t + ": " + n.s }, svg);
+  el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 8 }, g);
+  txt(g, n.x + 12, n.y + 24, "t", n.t);
+  txt(g, n.x + 12, n.y + 44, "s", n.s);
+  txt(g, n.x + W - 10, n.y + 16, "ph", n.ph, "end");
+  g.addEventListener("click", () => show(n.id));
+  g.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      show(n.id);
+    }
+  });
+  nodeEls[n.id] = g;
+}
+
+// Labels last so they sit on top of every wire.
+for (const e of EDGES) {
+  const g = el("g", { class: "elbl" }, svg);
+  const w = e.l.length * 6.2 + 12;
+  el("rect", { x: e.lx - w / 2, y: e.lyy - 9, width: w, height: 18, rx: 4 }, g);
+  txt(g, e.lx, e.lyy + 4, "", e.l, "middle");
+  edgeEls[e.id].lbl = g;
+}
+
+const panel = document.getElementById("panel");
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function show(id) {
+  const n = byId[id];
+  for (const k in nodeEls) nodeEls[k].classList.toggle("sel", k === id);
+  panel.innerHTML = `<div class="file">${esc(n.file)}</div><h3>${esc(n.t)}</h3><dl>
+    <dt>Function</dt><dd><code>${esc(n.fn)}</code></dd>
+    <dt>In</dt><dd>${esc(n.in)}</dd>
+    <dt>Out</dt><dd>${esc(n.out)}</dd>
+    <dt>Key line</dt><dd><code>${esc(n.code)}</code></dd>
+    <dt>Why</dt><dd>${esc(n.why)}</dd>
+    <dt>Without it</dt><dd>${esc(n.fail)}</dd>
+    <dt>Built in</dt><dd>Phase ${n.ph}</dd></dl>`;
+}
+
+// Phase filter and trace both work by dimming what is not part of the current view.
+let phase = "all", trace = null, stepIx = 0;
+const stepEl = document.getElementById("step");
+function paint() {
+  const st = trace ? TRACES[trace][stepIx] : null;
+  for (const n of NODES) {
+    const inPhase = phase === "all" || n.ph === phase;
+    const lit = st ? st.n.includes(n.id) : false;
+    nodeEls[n.id].classList.toggle("on", lit);
+    nodeEls[n.id].classList.toggle("dim", st ? !lit : !inPhase);
+  }
+  for (const e of EDGES) {
+    const inPhase = phase === "all" || e.ph === phase;
+    const lit = st ? st.e.includes(e.id) : false;
+    for (const g of [edgeEls[e.id], edgeEls[e.id].lbl]) {
+      g.classList.toggle("on", lit);
+      g.classList.toggle("dim", st ? !lit : !inPhase);
+    }
+  }
+  if (st) {
+    stepEl.innerHTML = `<b>${stepIx + 1} / ${TRACES[trace].length}</b> · ${st.x}`;
+  }
+}
+
+function press(groupId, attr, value) {
+  for (const b of document.querySelectorAll(`#${groupId} button[${attr}]`)) {
+    b.setAttribute("aria-pressed", String(b.getAttribute(attr) === value));
+  }
+}
+document.getElementById("phases").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-ph]");
+  if (!b) return;
+  phase = b.dataset.ph;
+  trace = null;
+  press("phases", "data-ph", phase);
+  press("traces", "data-tr", "");
+  stepEl.textContent = "Pick a trace, then press ▶ to walk it.";
+  paint();
+});
+document.getElementById("traces").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-tr]");
+  if (!b) return;
+  trace = b.dataset.tr;
+  stepIx = 0;
+  press("traces", "data-tr", trace);
+  paint();
+});
+function move(delta) {
+  if (!trace) {
+    trace = "frame";
+    stepIx = 0;
+    press("traces", "data-tr", trace);
+  } else {
+    const len = TRACES[trace].length;
+    stepIx = (stepIx + delta + len) % len;
+  }
+  paint();
+}
+document.getElementById("next").addEventListener("click", () => move(1));
+document.getElementById("prev").addEventListener("click", () => move(-1));
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.closest && ev.target.closest(".node")) return;
+  if (ev.key === "ArrowRight") move(1);
+  if (ev.key === "ArrowLeft") move(-1);
+});
+
+document.getElementById("fmt").innerHTML = FORMATS.map((f) =>
+  `<tr><td>${esc(f[0])}</td><td>${esc(f[1])}</td><td class="n">${esc(f[2])}</td></tr>`).join("");
+
+show("queue");
+paint();
+}
+</script>
+</body>
+</html>

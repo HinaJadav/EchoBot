@@ -17,15 +17,15 @@ Status: ✅ done · ▶ next · ⬜ later
 
 | #   | Step                        | I learn                                                         | Check it works                                    | Status |
 | --- | --------------------------- | --------------------------------------------------------------- | ------------------------------------------------- | ------ |
-| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ▶      |
-| 3   | Silero VAD                  | ONNX model loaded once, per-call state, 64 context samples      | log prints speech probability 0..1 while talking  | ⬜     |
-| 4   | End-of-turn                 | speech start/end, `END_SILENCE_MS`, pre-roll                    | one `utt-N.wav` per sentence, first word not cut  | ⬜     |
+| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ✅     |
+| 3   | Silero VAD                  | ONNX model loaded once, per-call state, 64 context samples      | log prints speech probability 0..1 while talking  | ✅     |
+| 4   | End-of-turn                 | speech start/end, `END_SILENCE_MS`, pre-roll                    | one `utt-N.wav` per sentence, first word not cut  | ✅     |
 
 ## Phase C: Understand and reply (one turn at a time, mock first)
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock              | mock server answers STT / LLM / TTS requests     | ⬜     |
+| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock              | mock server answers STT / LLM / TTS requests     | ▶      |
 | 6   | STT (REST)                  | sending a WAV, reading the transcript                          | each utterance prints its text                   | ⬜     |
 | 7   | LLM chat with history       | messages array, system prompt, history per call                | bot replies in text, remembers the last turn     | ⬜     |
 | 8   | LLM tool loop               | tool call → validate args → run → send result back             | "what time do you open?" uses `getClinicInfo`    | ⬜     |

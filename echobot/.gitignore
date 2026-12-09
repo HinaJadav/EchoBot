@@ -22,3 +22,4 @@ Thumbs.db
 
 # Recorded calls
 recordings/
+!test-data/*.wav

@@ -1,20 +1,37 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { loadConfig } from "./config.js";
 import { CallSession } from "./session/call-session.js";
+import { loadSileroModel } from "./vad/silero.js";
+import { DEFAULT_TURN_OPTIONS, type TurnOptions } from "./vad/turn-detector.js";
 
 const config = loadConfig();
+const turnOptions: TurnOptions = {
+  ...DEFAULT_TURN_OPTIONS,
+  endSilenceMs: config.endSilenceMs,
+};
+// Load the VAD model once, before accepting calls. If it fails, the server must not start.
+const vadModel = await loadSileroModel(
+  path.join(import.meta.dirname, "..", "models", "silero_vad.onnx"),
+);
+console.log(`VAD model loaded, END_SILENCE_MS=${config.endSilenceMs}`);
 // ESM has no __dirname; import.meta.dirname is this file's folder (Node 20.11+).
 const PUBLIC_DIR = path.join(import.meta.dirname, "..", "public");
 
 // Only these URLs are served. A fixed list means a URL like "/../.env" can never reach other files.
 // JS must be sent as text/javascript, or the browser refuses to load it as a module.
 const PUBLIC_FILES = new Map([
-  ["/", { file: "index.html", type: "text/html" }],
-  ["/mic-processor.js", { file: "mic-processor.js", type: "text/javascript" }],
-  ["/pcm-convert.js", { file: "pcm-convert.js", type: "text/javascript" }],
+  ["/", { file: "index.html", type: "text/html; charset=utf-8" }],
+  [
+    "/mic-processor.js",
+    { file: "mic-processor.js", type: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/pcm-convert.js",
+    { file: "pcm-convert.js", type: "text/javascript; charset=utf-8" },
+  ],
 ]);
 
 // 1. HTTP server: hands the browser the page and its scripts.
@@ -43,7 +60,17 @@ let nextCallId = 1;
 wss.on("connection", (socket) => {
   const callId = nextCallId;
   nextCallId = nextCallId + 1;
-  const session = new CallSession(callId);
+  const session = new CallSession(callId, {
+    vadModel,
+    turnOptions,
+    vadDebug: config.vadDebug,
+    send: (msg) => {
+      // The socket can close while VAD is still working on queued frames.
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify(msg));
+      }
+    },
+  });
 
   // Binary message = one audio frame. Text message = JSON control message.
   socket.on("message", (data, isBinary) => {
