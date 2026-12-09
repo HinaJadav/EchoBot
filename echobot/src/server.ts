@@ -3,27 +3,36 @@ import fs from "node:fs";
 import path from "node:path";
 import { WebSocketServer } from "ws";
 import { loadConfig } from "./config.js";
-import { parseMessage } from "./protocol/messages.js";
+import { CallSession } from "./session/call-session.js";
 
 const config = loadConfig();
 // ESM has no __dirname; import.meta.dirname is this file's folder (Node 20.11+).
-const PAGE_PATH = path.join(import.meta.dirname, "..", "public", "index.html");
+const PUBLIC_DIR = path.join(import.meta.dirname, "..", "public");
 
-// 1. HTTP server: hands the browser the page, once.
+// Only these URLs are served. A fixed list means a URL like "/../.env" can never reach other files.
+// JS must be sent as text/javascript, or the browser refuses to load it as a module.
+const PUBLIC_FILES = new Map([
+  ["/", { file: "index.html", type: "text/html" }],
+  ["/mic-processor.js", { file: "mic-processor.js", type: "text/javascript" }],
+  ["/pcm-convert.js", { file: "pcm-convert.js", type: "text/javascript" }],
+]);
+
+// 1. HTTP server: hands the browser the page and its scripts.
 const server = http.createServer((req, res) => {
-  if (req.url !== "/") {
+  const entry = PUBLIC_FILES.get(req.url ?? "");
+  if (entry === undefined) {
     res.writeHead(404);
     res.end("not found");
     return;
   }
-  fs.readFile(PAGE_PATH, (err, page) => {
+  fs.readFile(path.join(PUBLIC_DIR, entry.file), (err, content) => {
     if (err) {
       res.writeHead(500);
-      res.end("could not read index.html");
+      res.end(`could not read ${entry.file}`);
       return;
     }
-    res.writeHead(200, { "Content-Type": "text/html" });
-    res.end(page);
+    res.writeHead(200, { "Content-Type": entry.type });
+    res.end(content);
   });
 });
 
@@ -34,20 +43,19 @@ let nextCallId = 1;
 wss.on("connection", (socket) => {
   const callId = nextCallId;
   nextCallId = nextCallId + 1;
-  console.log(`[call ${callId}] connected`);
+  const session = new CallSession(callId);
 
-  socket.on("message", (data) => {
-    const text = data.toString();
-    const msg = parseMessage(text);
-    if (msg === null) {
-      console.log(`[call ${callId}] bad message, ignored: ${text}`);
-      return;
+  // Binary message = one audio frame. Text message = JSON control message.
+  socket.on("message", (data, isBinary) => {
+    if (isBinary) {
+      session.onAudio(data as Buffer);
+    } else {
+      session.onText(data.toString());
     }
-    console.log(`[call ${callId}] got`, msg);
   });
 
   socket.on("close", () => {
-    console.log(`[call ${callId}] closed`);
+    session.onClose();
   });
 
   socket.send(JSON.stringify({ type: "hello", callId: callId }));

@@ -1,7 +1,7 @@
 # Progress: echobot/ build plan
 
 `echobot/` is my from-scratch rebuild of the echo bot (the reference is `projects/lesson5-echo-bot`).
-One step = one small change (≤ 80 lines) + one concept + one check I run myself + one commit.
+One "next" = one phase, built step by step (each step: one concept + one check + tests pass), explained as flow diagram → walk the flow → files → proof.
 
 Status: ✅ done · ▶ next · ⬜ later
 
@@ -10,13 +10,14 @@ Status: ✅ done · ▶ next · ⬜ later
 | #   | Step                        | I learn                                                        | Check it works                                  | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ----------------------------------------------- | ------ |
 | 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ✅     |
-| 1   | Mic → server → WAV          | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 20 ms frames, WAV | `out-N.wav` plays my voice at normal speed      | ▶      |
+| 1a  | Server: frames → WAV (tone test) | PCM16, 640-byte frames, odd-offset copy, WAV header, `CallSession` | tone client → `out-N.wav` is 1 s of 440 Hz  | ✅     |
+| 1b  | Browser mic → worklet → socket | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 320-sample frames | `out-N.wav` plays my voice at normal speed      | ✅     |
 
 ## Phase B: Hearing turns (VAD)
 
 | #   | Step                        | I learn                                                         | Check it works                                    | Status |
 | --- | --------------------------- | --------------------------------------------------------------- | ------------------------------------------------- | ------ |
-| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ⬜     |
+| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ▶      |
 | 3   | Silero VAD                  | ONNX model loaded once, per-call state, 64 context samples      | log prints speech probability 0..1 while talking  | ⬜     |
 | 4   | End-of-turn                 | speech start/end, `END_SILENCE_MS`, pre-roll                    | one `utt-N.wav` per sentence, first word not cut  | ⬜     |
 

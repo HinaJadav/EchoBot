@@ -4,15 +4,16 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
 
 ## How we work
 
-- Starting a new project or architecture: first write its plan in `docs/progress.md`: phases, then numbered steps. Each step = one change (≤ 80 lines), the concept I learn, and how I check it works. Agree the plan, then build one step at a time and mark it ✅ when done.
+- Starting a new project or architecture: first write its plan in `docs/progress.md`: phases, then numbered steps (concept + how I check it). Agree the plan, then mark steps ✅ as they're done.
 - Agree the approach before building anything beyond a contained bug fix. Direct instructions ("add X", "fix Y") don't need re-confirming.
-- Write at most 80 lines of code per step, then stop and let me review before continuing.
+- Build one **phase** per "next" (no line limit). Inside it, still go step by step: each step's tests pass before the next step starts. Then stop for my review.
 - Small edits, not rewrites. Prefer plain, readable code like the existing code: no clever one-liners or dense chained expressions.
-- Teach, don't just do: explain each new part in simple English, with the "why" and the failure mode. If I ask "what is this?", explain from zero with a small example.
-- After each step, explain it in three layers:
-  - **Code concepts**: each new API or language feature in the step (e.g. `http.createServer`, `ws.on("message")`, `JSON.parse` in `try`), what it does and why we need it here.
-  - **How I thought**: the order I built things in and the reason for each choice, including the simpler option I rejected and why.
-  - **Flow**: a small diagram of how the files and parts connect at runtime (who calls whom, which data goes where), then one message traced end to end.
+- Explaining a phase, in this order, all point-wise (no paragraphs, max ~2 lines per point). I know the basic theory, so skip textbook definitions:
+  1. **Flow diagram first**: the whole phase at runtime, browser → server → files, with arrows and data formats.
+  2. **Walk the flow**: follow the diagram hop by hop. At each hop: file + function, what the code does (key lines only), why it's done that way, what fails without it.
+  3. **Files changed**: a table of each file → new/edited → one line on its job.
+  4. **Proof**: commands I can run + real output, including a failure case.
+- If I ask "what is this?", explain from zero with a small example.
 - When I ask to explain a whole concept, write `docs/notes/<topic>.md`: from-scratch explanation, code examples, interview / output-based questions with answers, cheat sheet (same style as `docs/lessons/`).
 - Record project learnings in `docs/`, not in personal memory. If a lesson is wrong or outdated, tell me and fix both the code and the lesson.
 - Before writing a cause or a fix into any doc, run the command that proves it. A wrong explanation in docs is worse than none.

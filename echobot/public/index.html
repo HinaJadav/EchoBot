@@ -3,13 +3,24 @@
   <body>
     <h1>EchoBot</h1>
     <p id="status">connecting...</p>
+    <button id="start" disabled>Start mic</button>
+    <button id="stop" disabled>Stop</button>
+    <p id="frames">frames sent: 0</p>
     <script>
       const statusEl = document.getElementById("status");
-      // Same host and port as the page, but the ws:// protocol.
-      const socket = new WebSocket("ws://" + location.host);
+      const framesEl = document.getElementById("frames");
+      const startButton = document.getElementById("start");
+      const stopButton = document.getElementById("stop");
+      // Same host as the page. An https page (Codespaces) may only open wss://, else the browser blocks it.
+      const wsProtocol = location.protocol === "https:" ? "wss://" : "ws://";
+      const socket = new WebSocket(wsProtocol + location.host);
+      let audioContext = null;
+      let micStream = null;
+      let framesSent = 0;
 
       socket.onopen = () => {
         statusEl.textContent = "connected";
+        startButton.disabled = false;
         socket.send(JSON.stringify({ type: "hello", from: "browser" }));
       };
 
@@ -20,6 +31,57 @@
 
       socket.onclose = () => {
         statusEl.textContent = "disconnected";
+        startButton.disabled = true;
+        stopButton.disabled = true;
+      };
+
+      startButton.onclick = async () => {
+        try {
+          // Browser cleans the mic signal for us: echo cancel + noise suppression.
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              channelCount: 1,
+              echoCancellation: true,
+              noiseSuppression: true,
+            },
+          });
+        } catch (err) {
+          statusEl.textContent = "mic blocked: " + err.message;
+          return;
+        }
+        audioContext = new AudioContext(); // usually 48000 Hz
+        await audioContext.audioWorklet.addModule("/mic-processor.js");
+        const source = audioContext.createMediaStreamSource(micStream);
+        const worklet = new AudioWorkletNode(audioContext, "mic-processor");
+
+        // Each message = one 20 ms frame (ArrayBuffer, 640 bytes) → one binary WebSocket message.
+        worklet.port.onmessage = (event) => {
+          if (socket.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          socket.send(event.data);
+          framesSent += 1;
+          framesEl.textContent = "frames sent: " + framesSent;
+        };
+
+        source.connect(worklet);
+        // The worklet outputs silence. Connecting it to the speaker keeps the graph pulling audio.
+        worklet.connect(audioContext.destination);
+        startButton.disabled = true;
+        stopButton.disabled = false;
+        statusEl.textContent =
+          "recording at " + audioContext.sampleRate + " Hz";
+      };
+
+      stopButton.onclick = () => {
+        socket.send(JSON.stringify({ type: "stop" })); // server saves out-N.wav
+        for (const track of micStream.getTracks()) {
+          track.stop(); // turns off the mic light
+        }
+        audioContext.close();
+        startButton.disabled = false;
+        stopButton.disabled = true;
+        statusEl.textContent = "stopped, saved on server";
       };
     </script>
   </body>

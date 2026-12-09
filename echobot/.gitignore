@@ -19,3 +19,6 @@ dist/
 Thumbs.db
 .vscode/*
 !.vscode/settings.json
+
+# Recorded calls
+recordings/
