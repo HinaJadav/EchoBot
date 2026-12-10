@@ -80,11 +80,12 @@ Debug habit: save a WAV at every stage and listen.
 
 - Lessons 1–5 written; all projects type-check; Lesson 1 tests pass; Lessons 4–5 tested only against `mock-server.ts`.
 - `echobot/` Phase C works on real Sarvam REST (2026-12-10, browser, 3 turns): STT (en-IN), LLM with `getClinicInfo` tool call (hours answer matched the tool data; unknown question → "no information", not invented), TTS played back.
-- Not yet tested with real Sarvam APIs: streaming STT/TTS, and whether Sarvam's LLM streams tool calls in the standard OpenAI format. If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
+- Real Sarvam streaming works (2026-12-10, browser, 6 turns, `STT_STREAM=1 TTS_STREAM=1`): `stt (stream)` transcripts, TTS in chunks, voice-to-voice 1088-1306 ms on normal turns (endSilence 608 ≈ half). Still untested: whether Sarvam's LLM streams tool calls in the standard OpenAI format (the clinic-info turn answered from tool data, but the log doesn't show the stream shape). If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
 - `echobot/` is my from-scratch rebuild of the echo bot, one step per commit; plan and current step in `docs/progress.md`.
-- `echobot/` Phase D (streaming LLM/TTS/STT with REST fallback) works on the mock only.
-- `echobot/` Phase E (barge-in + cough guard) works on the mock only (`send-wav --twice`); not tried with a real mic and speaker.
-- Next: `echobot/` Phase F (latency median/p95 over 20+ turns, then real Sarvam), then Phase 1 (telephony + real booking tools).
+- `echobot/` Phase D (streaming LLM/TTS/STT with REST fallback): streams work on real Sarvam (see above); the REST fallback path is proven on the mock only (`--break-stt-stream`).
+- `echobot/` Phase E (barge-in + cough guard): long speech over the bot stops it on a real mic (2026-12-10). Short words ("Stop.", 192 ms voiced) didn't; fixed with `bargeInOnWords` (STT words over the bot → stop), tested on the fixture only, not yet on a real mic.
+- `echobot/` Phase F step 16 (latency per step, median/p95, `send-wav --turns 20`) done on the mock.
+- Next: real-mic check of short-word barge-in, then step 17 (20+ real turns in en/hi/gu, tune `END_SILENCE_MS`), then Phase 1 (telephony + real booking tools).
 
 ## Routing table
 
