@@ -9,6 +9,8 @@ export type Config = {
   llmApiKey: string;
   llmModel: string;
   ttsSpeaker: string; // must be a voice of the TTS model (bulbul:v3: shubh, ritu, ...)
+  ttsStream: boolean; // true = TTS over WebSocket (audio in chunks), REST as fallback
+  sttStream: boolean; // true = STT over WebSocket while the caller speaks, REST as fallback
 };
 
 type Env = Record<string, string | undefined>;
@@ -53,6 +55,9 @@ export function readConfig(env: Env): Config {
     llmApiKey: readText(env, "LLM_API_KEY"),
     llmModel: readText(env, "LLM_MODEL"),
     ttsSpeaker: env.TTS_SPEAKER ?? "shubh",
+    // On unless set to 0: "0" lets you compare against plain REST (step 9).
+    ttsStream: env.TTS_STREAM !== "0",
+    sttStream: env.STT_STREAM !== "0",
   };
 }
 

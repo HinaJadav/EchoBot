@@ -36,3 +36,17 @@ export function errorText(err: unknown): string {
   }
   return message;
 }
+
+// Same host, WebSocket scheme: http://localhost:9999 → ws://localhost:9999,
+// https://api.sarvam.ai → wss://api.sarvam.ai. One base URL setting serves REST and streams.
+export function toWsUrl(baseUrl: string): string {
+  if (baseUrl.startsWith("https://")) {
+    return "wss://" + baseUrl.slice("https://".length);
+  }
+  if (baseUrl.startsWith("http://")) {
+    return "ws://" + baseUrl.slice("http://".length);
+  }
+  throw new Error(
+    `base URL must start with http:// or https://, got ${baseUrl}`,
+  );
+}

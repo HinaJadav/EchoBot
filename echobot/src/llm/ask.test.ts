@@ -22,10 +22,10 @@ describe("askLlm", () => {
     const history: ChatMessage[] = [{ role: "system", content: "be brief" }];
 
     history.push({ role: "user", content: "my name is Hina" });
-    expect(await askLlm(fakeLlm(seen), history)).toBe("saw 2");
+    expect(await askLlm(fakeLlm(seen), history, () => {})).toBe("saw 2");
 
     history.push({ role: "user", content: "what is my name?" });
-    expect(await askLlm(fakeLlm(seen), history)).toBe("saw 4");
+    expect(await askLlm(fakeLlm(seen), history, () => {})).toBe("saw 4");
 
     // Turn 2's request still carried turn 1: that is the bot's memory.
     expect(seen[1].map((m) => m.role)).toEqual([
@@ -65,7 +65,7 @@ describe("askLlm tool loop", () => {
   it("runs the tool, sends the result back, returns the final answer", async () => {
     const history: ChatMessage[] = [{ role: "user", content: "when open?" }];
     const llm = scripted([askHours, { text: "We open at 10.", toolCalls: [] }]);
-    expect(await askLlm(llm, history)).toBe("We open at 10.");
+    expect(await askLlm(llm, history, () => {})).toBe("We open at 10.");
     expect(history.map((m) => m.role)).toEqual([
       "user",
       "assistant", // with tool_calls
@@ -80,8 +80,30 @@ describe("askLlm tool loop", () => {
   it("stops a model that asks for tools forever", async () => {
     const history: ChatMessage[] = [{ role: "user", content: "loop" }];
     const llm = scripted([askHours, askHours, askHours, askHours]);
-    await expect(askLlm(llm, history)).rejects.toThrow(
+    await expect(askLlm(llm, history, () => {})).rejects.toThrow(
       `after ${MAX_TOOL_ROUNDS} rounds`,
     );
+  });
+});
+
+describe("askLlm streaming", () => {
+  it("passes text pieces from every round to onText", async () => {
+    const history: ChatMessage[] = [{ role: "user", content: "when open?" }];
+    let round = 0;
+    const llm: LanguageModel = {
+      chat: async (_messages, _tools, onText) => {
+        round += 1;
+        if (round === 1) {
+          onText("Let me check. ");
+          return { ...askHours, text: "Let me check." };
+        }
+        onText("We open ");
+        onText("at 10.");
+        return { text: "We open at 10.", toolCalls: [] };
+      },
+    };
+    const pieces: string[] = [];
+    await askLlm(llm, history, (piece) => pieces.push(piece));
+    expect(pieces).toEqual(["Let me check. ", "We open ", "at 10."]);
   });
 });

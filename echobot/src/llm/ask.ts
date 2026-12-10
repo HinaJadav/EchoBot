@@ -13,13 +13,16 @@ export const MAX_TOOL_ROUNDS = 3;
 // next turn sees it: the API is stateless, the history we send IS its memory.
 //
 // Tool loop: model asks for a tool → we run it → send the result back → model answers.
+// onText gets reply text as it streams, from every round (a model may say
+// "Let me check." before asking for a tool), so the caller can speak it early.
 export async function askLlm(
   llm: LanguageModel,
   history: ChatMessage[],
+  onText: (piece: string) => void,
   tools: Tool[] = TOOLS,
 ): Promise<string> {
   for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
-    const reply = await llm.chat(history, tools);
+    const reply = await llm.chat(history, tools, onText);
     if (reply.toolCalls.length === 0) {
       history.push({ role: "assistant", content: reply.text });
       return reply.text;

@@ -14,9 +14,32 @@ export interface SpeechToText {
   transcribe(pcm: Int16Array): Promise<Transcript>;
 }
 
+// Streaming STT: audio goes out while the caller is still speaking, so after they
+// stop, only the last bit is left to process. One SttStream per utterance.
+export interface SttStream {
+  send(pcm: Int16Array): void; // next audio of this utterance, in order
+  finish(): Promise<Transcript>; // speech ended: resolves with the final transcript
+  close(): void; // not needed any more (call ended): drop it
+}
+
+export interface StreamingSpeechToText {
+  open(): SttStream;
+}
+
 export interface TextToSpeech {
   // Returns PCM16 mono 16 kHz, the pipeline's format.
   synthesize(text: string, lang: Lang): Promise<Int16Array>;
+}
+
+// Same job, but audio comes out in chunks while TTS is still generating the rest:
+// the caller hears the start of a sentence before its end exists.
+export interface StreamingTextToSpeech {
+  // onAudio: each chunk, PCM16 mono 16 kHz, in order. Resolves when the text is done.
+  stream(
+    text: string,
+    lang: Lang,
+    onAudio: (pcm: Int16Array) => void,
+  ): Promise<void>;
 }
 
 // OpenAI chat format: the de-facto standard most LLM APIs accept.
@@ -43,6 +66,11 @@ export type LlmReply = {
 };
 
 export interface LanguageModel {
-  // Phase C: one request, whole answer at once. Phase D adds streaming.
-  chat(messages: ChatMessage[], tools: Tool[]): Promise<LlmReply>;
+  // Streams: onText gets each new piece of reply text as it arrives (so TTS can start
+  // early). Resolves with the whole reply once the stream ends.
+  chat(
+    messages: ChatMessage[],
+    tools: Tool[],
+    onText: (piece: string) => void,
+  ): Promise<LlmReply>;
 }

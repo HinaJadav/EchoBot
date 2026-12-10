@@ -5,6 +5,8 @@ import { FRAME_BYTES } from "../audio/pcm.js";
 import type {
   LanguageModel,
   SpeechToText,
+  StreamingSpeechToText,
+  StreamingTextToSpeech,
   TextToSpeech,
 } from "../providers/providers.js";
 import { loadSileroModel } from "../vad/silero.js";
@@ -31,10 +33,13 @@ function callFrames(): Buffer[] {
 type Sent = { type: string; [key: string]: unknown };
 
 // Echoes the last user message, and says how many messages it got (shows history grows).
+// Streams its whole text as one piece, like a real stream with a single chunk.
 const echoLlm: LanguageModel = {
-  chat: async (messages) => {
+  chat: async (messages, _tools, onText) => {
     const last = messages[messages.length - 1];
-    return { text: `${messages.length}: ${last.content}`, toolCalls: [] };
+    const text = `${messages.length}: ${last.content}`;
+    onText(text);
+    return { text: text, toolCalls: [] };
   },
 };
 
@@ -48,14 +53,27 @@ async function runCall(
   llm: LanguageModel = echoLlm,
   tts: TextToSpeech = fakeTts,
 ): Promise<Sent[]> {
+  const { sent } = await runCallWithSession(stt, llm, tts);
+  return sent;
+}
+
+async function runCallWithSession(
+  stt: SpeechToText,
+  llm: LanguageModel = echoLlm,
+  tts: TextToSpeech = fakeTts,
+  ttsStream: StreamingTextToSpeech | null = null,
+  sttStream: StreamingSpeechToText | null = null,
+): Promise<{ sent: Sent[]; session: CallSession }> {
   const sent: Sent[] = [];
   const session = new CallSession(900, {
     vadModel: model,
     turnOptions: DEFAULT_TURN_OPTIONS,
     vadDebug: false,
     stt: stt,
+    sttStream: sttStream,
     llm: llm,
     tts: tts,
+    ttsStream: ttsStream,
     send: (msg) => sent.push(msg as Sent),
     sendAudio: (pcm) => sent.push({ type: "audio", samples: pcm.length }),
   });
@@ -63,7 +81,7 @@ async function runCall(
     session.onAudio(frame);
   }
   await session.settled();
-  return sent;
+  return { sent: sent, session: session };
 }
 
 describe("CallSession turns", () => {
@@ -96,7 +114,7 @@ describe("CallSession turns", () => {
     const sent = await runCall(stt);
     const types = sent
       .map((m) => m.type)
-      .filter((t) => !t.startsWith("speech"));
+      .filter((t) => !t.startsWith("speech") && t !== "state");
     expect(types).toEqual(["error", "audio", "transcript", "reply", "audio"]);
     expect(sent.find((m) => m.type === "error")?.stage).toBe("stt");
     // The first audio is the English sorry line (1 sample per character).
@@ -121,11 +139,12 @@ describe("CallSession turns", () => {
     };
     let calls = 0;
     const flaky: LanguageModel = {
-      chat: async (messages) => {
+      chat: async (messages, _tools, onText) => {
         calls += 1;
         if (calls === 1) {
           throw new Error("LLM failed: HTTP 429 rate limit");
         }
+        onText(`${messages.length}`);
         return { text: `${messages.length}`, toolCalls: [] };
       },
     };
@@ -140,7 +159,9 @@ describe("CallSession turns", () => {
       transcribe: async () => ({ text: "hi", lang: "en-IN" }),
     };
     const sent = await runCall(stt);
-    const turn1 = sent.filter((m) => !m.type.startsWith("speech")).slice(0, 3);
+    const turn1 = sent
+      .filter((m) => !m.type.startsWith("speech") && m.type !== "state")
+      .slice(0, 3);
     expect(turn1).toEqual([
       { type: "transcript", text: "hi", lang: "en-IN" },
       { type: "reply", text: "2: hi" },
@@ -163,5 +184,184 @@ describe("CallSession turns", () => {
     expect(sent.filter((m) => m.type === "error").length).toBe(2); // one per turn
     expect(ttsCalls).toBe(2); // the reply only, never a sorry line
     expect(sent.filter((m) => m.type === "reply").length).toBe(2); // text still shown
+  });
+});
+
+describe("CallSession states and frame queue", () => {
+  it("moves listening → thinking → speaking → listening on each turn", async () => {
+    const stt: SpeechToText = {
+      transcribe: async () => ({ text: "hi", lang: "en-IN" }),
+    };
+    const sent = await runCall(stt);
+    const states = sent.filter((m) => m.type === "state").map((m) => m.state);
+    expect(states).toEqual([
+      "thinking",
+      "speaking",
+      "listening",
+      "thinking",
+      "speaking",
+      "listening",
+    ]);
+  });
+
+  it("goes thinking → listening when there is nothing to say", async () => {
+    const stt: SpeechToText = {
+      transcribe: async () => ({ text: "", lang: "en-IN" }), // noise
+    };
+    const sent = await runCall(stt);
+    const states = sent.filter((m) => m.type === "state").map((m) => m.state);
+    expect(states).toEqual(["thinking", "listening", "thinking", "listening"]);
+  });
+
+  it("loses no frames while a slow turn is running", async () => {
+    // STT takes 300 ms: frames keep arriving meanwhile and must all reach VAD.
+    const slowStt: SpeechToText = {
+      transcribe: async () => {
+        await new Promise((done) => setTimeout(done, 300));
+        return { text: "slow", lang: "en-IN" };
+      },
+    };
+    const { sent, session } = await runCallWithSession(slowStt);
+    const counts = session.frameCounts;
+    expect(counts.in).toBe(callFrames().length);
+    expect(counts.done).toBe(counts.in);
+    expect(sent.filter((m) => m.type === "reply").length).toBe(2);
+  });
+});
+
+describe("CallSession streaming reply", () => {
+  it("speaks sentence 1 before the LLM has finished", async () => {
+    const stt: SpeechToText = {
+      transcribe: async () => ({ text: "hours?", lang: "en-IN" }),
+    };
+    const events: string[] = [];
+    // Sentence 1, then a 200 ms pause (the model still "thinking"), then sentence 2.
+    const slowLlm: LanguageModel = {
+      chat: async (_messages, _tools, onText) => {
+        onText("We are open from ten. ");
+        await new Promise((done) => setTimeout(done, 200));
+        onText("See you soon, bye!");
+        events.push("llm done");
+        return {
+          text: "We are open from ten. See you soon, bye!",
+          toolCalls: [],
+        };
+      },
+    };
+    const recordingTts: TextToSpeech = {
+      synthesize: async (text) => {
+        events.push(`tts: ${text}`);
+        return new Int16Array(text.length);
+      },
+    };
+    await runCall(stt, slowLlm, recordingTts);
+    expect(events.slice(0, 3)).toEqual([
+      "tts: We are open from ten.",
+      "llm done",
+      "tts: See you soon, bye!",
+    ]);
+  });
+});
+
+describe("CallSession streaming TTS", () => {
+  const stt: SpeechToText = {
+    transcribe: async () => ({ text: "hi", lang: "en-IN" }),
+  };
+
+  it("sends each audio chunk as it arrives", async () => {
+    const chunked: StreamingTextToSpeech = {
+      stream: async (text, _lang, onAudio) => {
+        onAudio(new Int16Array(2));
+        onAudio(new Int16Array(3));
+      },
+    };
+    const { sent } = await runCallWithSession(stt, echoLlm, fakeTts, chunked);
+    const audio = sent.filter((m) => m.type === "audio").map((m) => m.samples);
+    expect(audio).toEqual([2, 3, 2, 3]); // 2 chunks per turn, 2 turns
+  });
+
+  it("falls back to REST when the stream fails before any audio", async () => {
+    const broken: StreamingTextToSpeech = {
+      stream: async () => {
+        throw new Error("Unexpected server response: 403");
+      },
+    };
+    const { sent } = await runCallWithSession(stt, echoLlm, fakeTts, broken);
+    const audio = sent.filter((m) => m.type === "audio").map((m) => m.samples);
+    expect(audio).toEqual(["2: hi".length, "4: hi".length]); // REST fakeTts
+    expect(sent.filter((m) => m.type === "error")).toEqual([]);
+  });
+
+  it("does not repeat a half-played sentence: reports a TTS error instead", async () => {
+    const dies: StreamingTextToSpeech = {
+      stream: async (_text, _lang, onAudio) => {
+        onAudio(new Int16Array(2));
+        throw new Error('TTS stream closed before "final"');
+      },
+    };
+    const { sent } = await runCallWithSession(stt, echoLlm, fakeTts, dies);
+    const audio = sent.filter((m) => m.type === "audio").map((m) => m.samples);
+    expect(audio).toEqual([2, 2]); // only the half that played, no REST repeat
+    expect(sent.filter((m) => m.type === "error").length).toBe(2);
+  });
+});
+
+describe("CallSession streaming STT", () => {
+  // REST fake: says how many samples it got.
+  const countingRest: SpeechToText = {
+    transcribe: async (pcm) => ({ text: `${pcm.length}`, lang: "en-IN" }),
+  };
+  const transcripts = (sent: Sent[]) =>
+    sent.filter((m) => m.type === "transcript").map((m) => m.text);
+
+  it("streams exactly the utterance audio REST would get (pre-roll included)", async () => {
+    const restOnly = transcripts(await runCall(countingRest));
+    // Stream fake: adds up every sample sent, answers with the total at finish().
+    const counting: StreamingSpeechToText = {
+      open: () => {
+        let total = 0;
+        return {
+          send: (pcm) => {
+            total += pcm.length;
+          },
+          finish: async () => ({ text: `${total}`, lang: "en-IN" }),
+          close: () => {},
+        };
+      },
+    };
+    const restNeverCalled: SpeechToText = {
+      transcribe: async () => {
+        throw new Error("REST must not be used");
+      },
+    };
+    const { sent } = await runCallWithSession(
+      restNeverCalled,
+      echoLlm,
+      fakeTts,
+      null,
+      counting,
+    );
+    expect(transcripts(sent)).toEqual(restOnly);
+  });
+
+  it("falls back to REST when the stream fails, with no error for the caller", async () => {
+    const broken: StreamingSpeechToText = {
+      open: () => ({
+        send: () => {},
+        finish: async () => {
+          throw new Error("STT stream failed: internal_error");
+        },
+        close: () => {},
+      }),
+    };
+    const { sent } = await runCallWithSession(
+      countingRest,
+      echoLlm,
+      fakeTts,
+      null,
+      broken,
+    );
+    expect(transcripts(sent).length).toBe(2);
+    expect(sent.filter((m) => m.type === "error")).toEqual([]);
   });
 });

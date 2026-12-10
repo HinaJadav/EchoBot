@@ -4,8 +4,9 @@ import type {
   LanguageModel,
   LlmReply,
   Tool,
-  ToolCall,
 } from "./providers.js";
+import { SseReader } from "./sse.js";
+import { StreamAccumulator } from "./stream-reply.js";
 
 // Any OpenAI-compatible chat API (Sarvam, OpenAI, Groq, Gemini's compat endpoint...).
 // Changing provider = changing LLM_BASE_URL / LLM_MODEL, not code.
@@ -20,11 +21,16 @@ export class OpenAiCompatibleLlm implements LanguageModel {
     this.model = model;
   }
 
-  async chat(messages: ChatMessage[], tools: Tool[]): Promise<LlmReply> {
+  async chat(
+    messages: ChatMessage[],
+    tools: Tool[],
+    onText: (piece: string) => void,
+  ): Promise<LlmReply> {
     const body: Record<string, unknown> = {
       model: this.model,
       messages: messages,
       max_tokens: 300, // a spoken reply is short; caps cost and time
+      stream: true, // tokens as they are made (SSE), not one JSON at the end
     };
     if (tools.length > 0) {
       body.tools = tools;
@@ -39,36 +45,32 @@ export class OpenAiCompatibleLlm implements LanguageModel {
       body: JSON.stringify(body),
     });
     await checkOk(res, "LLM");
-    return parseChatResponse(await res.json());
+    if (res.body === null) {
+      throw new Error("LLM response has no body");
+    }
+    const sse = new SseReader();
+    const reply = new StreamAccumulator();
+    // for await over the body: one network chunk at a time, as it arrives.
+    for await (const bytes of res.body) {
+      for (const data of sse.push(bytes)) {
+        if (data === "[DONE]") {
+          return reply.result();
+        }
+        const piece = reply.add(parseChunk(data));
+        if (piece !== "") {
+          onText(piece);
+        }
+      }
+    }
+    // Stream ended without [DONE]: keep what we got (some APIs skip it).
+    return reply.result();
   }
 }
 
-// Pure: OpenAI response JSON → text + tool calls.
-export function parseChatResponse(json: unknown): LlmReply {
-  const body = json as {
-    choices?: { message?: { content?: unknown; tool_calls?: unknown } }[];
-  };
-  // Guard: an empty choices array must give a clear error, not "cannot read 'message'".
-  const message = body.choices?.[0]?.message;
-  if (message === undefined) {
-    throw new Error("LLM response has no choices[0].message");
+function parseChunk(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    throw new Error(`LLM stream: bad JSON chunk ${data.slice(0, 80)}`);
   }
-  let text = "";
-  if (typeof message.content === "string") {
-    text = message.content;
-  }
-  const toolCalls: ToolCall[] = [];
-  if (Array.isArray(message.tool_calls)) {
-    for (const call of message.tool_calls as ToolCall[]) {
-      toolCalls.push({
-        id: call.id,
-        type: "function",
-        function: {
-          name: call.function.name,
-          arguments: call.function.arguments ?? "",
-        },
-      });
-    }
-  }
-  return { text: text.trim(), toolCalls: toolCalls };
 }

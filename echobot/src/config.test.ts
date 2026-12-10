@@ -22,6 +22,8 @@ describe("readConfig", () => {
       llmApiKey: "mock-key",
       llmModel: "mock-llm",
       ttsSpeaker: "shubh",
+      ttsStream: true, // streaming on by default
+      sttStream: true,
     });
   });
 
@@ -32,11 +34,15 @@ describe("readConfig", () => {
       END_SILENCE_MS: "800",
       VAD_DEBUG: "1",
       TTS_SPEAKER: "ritu",
+      TTS_STREAM: "0",
+      STT_STREAM: "0",
     });
     expect(config.port).toBe(3000);
     expect(config.endSilenceMs).toBe(800);
     expect(config.vadDebug).toBe(true);
     expect(config.ttsSpeaker).toBe("ritu");
+    expect(config.ttsStream).toBe(false);
+    expect(config.sttStream).toBe(false);
   });
 
   it("throws on a PORT that is not a valid port", () => {

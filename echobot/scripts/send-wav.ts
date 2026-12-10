@@ -1,13 +1,14 @@
 // Test caller: plays a 16 kHz mono PCM16 WAV into the server as 20 ms mic frames.
-// Usage (server running): npm run send-wav -- path/to/file.wav
+// Usage (server running): npm run send-wav -- path/to/file.wav [port, default 8080]
 import fs from "node:fs";
 import { WebSocket } from "ws";
 
 const FRAME_BYTES = 640; // 320 samples × 2 bytes = 20 ms at 16 kHz
 
 const file = process.argv[2];
+const port = process.argv[3] ?? "8080"; // another port = a second server, e.g. mock-only
 if (!file) {
-  console.error("usage: npm run send-wav -- <file.wav>");
+  console.error("usage: npm run send-wav -- <file.wav> [port]");
   process.exit(1);
 }
 const wav = fs.readFileSync(file);
@@ -22,7 +23,7 @@ if (rate !== 16000 || channels !== 1 || bits !== 16) {
 }
 const pcm = wav.subarray(44);
 
-const socket = new WebSocket("ws://localhost:8080");
+const socket = new WebSocket(`ws://localhost:${port}`);
 socket.on("message", (data, isBinary) => {
   if (isBinary) {
     // Bot audio (step 9): just show its size, printing bytes as text is garbage.

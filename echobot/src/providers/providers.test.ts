@@ -1,12 +1,15 @@
 import type { AddressInfo } from "node:net";
 import type http from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { concatPcm } from "../audio/pcm.js";
 import { encodeWav } from "../audio/wav.js";
 import { createMockServer, MOCK_KEY } from "../mock/mock-server.js";
 import { checkOk, errorText } from "./http.js";
-import { OpenAiCompatibleLlm, parseChatResponse } from "./openai-llm.js";
+import { OpenAiCompatibleLlm } from "./openai-llm.js";
 import { parseSttResponse, SarvamStt } from "./sarvam-stt.js";
+import { parseSttEvent, SarvamSttStream } from "./sarvam-stt-stream.js";
 import { parseTtsResponse, SarvamTts } from "./sarvam-tts.js";
+import { parseTtsEvent, SarvamTtsStream } from "./sarvam-tts-stream.js";
 
 const oneSecond = new Int16Array(16000);
 
@@ -30,26 +33,47 @@ describe("parsers (no HTTP)", () => {
     expect(() => parseTtsResponse({ audios: [] })).toThrow("no audios");
   });
 
-  it("LLM: reads text, tool calls, and guards empty choices", () => {
-    const reply = parseChatResponse({
-      choices: [
-        {
-          message: {
-            content: null,
-            tool_calls: [
-              {
-                id: "c1",
-                type: "function",
-                function: { name: "getClinicInfo", arguments: "{}" },
-              },
-            ],
-          },
-        },
-      ],
+  it("TTS stream events: audio, final, error, and mp3 rejected", () => {
+    const audio = parseTtsEvent(
+      JSON.stringify({
+        type: "audio",
+        data: { content_type: "audio/pcm", audio: "AQA=" },
+      }),
+    );
+    expect(audio).toEqual({ kind: "audio", bytes: Buffer.from([1, 0]) });
+    expect(
+      parseTtsEvent('{"type":"event","data":{"event_type":"final"}}'),
+    ).toEqual({ kind: "final" });
+    expect(
+      parseTtsEvent('{"type":"error","data":{"message":"bad speaker"}}'),
+    ).toEqual({ kind: "error", message: "bad speaker" });
+    expect(() =>
+      parseTtsEvent(
+        '{"type":"audio","data":{"content_type":"audio/mpeg","audio":""}}',
+      ),
+    ).toThrow("expected audio/pcm");
+  });
+
+  it("STT stream events: final with language, fatal vs non-fatal errors", () => {
+    expect(
+      parseSttEvent(
+        '{"event":"transcript.final","utterance_idx":0,"text":" hi ","language":"gu-IN"}',
+      ),
+    ).toEqual({ kind: "final", transcript: { text: "hi", lang: "gu-IN" } });
+    expect(
+      parseSttEvent(
+        '{"event":"error","code":"invalid_request","is_fatal":true,"message":"no language_code"}',
+      ),
+    ).toEqual({ kind: "error", message: "invalid_request: no language_code" });
+    // chunk_too_large is not fatal: the session goes on.
+    expect(
+      parseSttEvent(
+        '{"event":"error","code":"chunk_too_large","is_fatal":false,"message":"x"}',
+      ),
+    ).toEqual({ kind: "other" });
+    expect(parseSttEvent('{"event":"transcript.partial","text":"h"}')).toEqual({
+      kind: "other",
     });
-    expect(reply.text).toBe("");
-    expect(reply.toolCalls[0].function.name).toBe("getClinicInfo");
-    expect(() => parseChatResponse({ choices: [] })).toThrow("choices[0]");
   });
 
   it("checkOk: shows the provider's error message", async () => {
@@ -96,10 +120,78 @@ describe("adapters against the mock server", () => {
     expect(pcm.length).toBe(0.3 * 16000);
   });
 
-  it("LLM returns text", async () => {
+  it("STT stream: chunks while speaking, final transcript after finish()", async () => {
+    const stream = new SarvamSttStream(base, MOCK_KEY).open();
+    // Sent right away, before the socket is even open: must be queued, not lost.
+    for (let i = 0; i < 10; i++) {
+      stream.send(new Int16Array(1600)); // 100 ms each
+    }
+    const heard = await stream.finish();
+    expect(heard.lang).toBe("en-IN");
+    expect(heard.text.length).toBeGreaterThan(0);
+  });
+
+  it("STT stream with a wrong key rejects (so the session can use REST)", async () => {
+    const stream = new SarvamSttStream(base, "wrong").open();
+    stream.send(new Int16Array(1600));
+    await expect(stream.finish()).rejects.toThrow(
+      "Unexpected server response: 403",
+    );
+  });
+
+  it("TTS stream gives 16 kHz PCM in chunks, same audio as REST", async () => {
+    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh");
+    const chunks: Int16Array[] = [];
+    await stream.stream("Hello", "en-IN", (pcm) => chunks.push(pcm));
+    const rest = await new SarvamTts(base, MOCK_KEY, "shubh").synthesize(
+      "Hello",
+      "en-IN",
+    );
+    expect(chunks.length).toBe(3); // 9600 bytes in 3201-byte pieces
+    expect(Array.from(concatPcm(chunks))).toEqual(Array.from(rest));
+  });
+
+  it("TTS stream with a wrong key fails on the handshake", async () => {
+    const stream = new SarvamTtsStream(base, "wrong", "shubh");
+    await expect(stream.stream("Hello", "en-IN", () => {})).rejects.toThrow(
+      "Unexpected server response: 403",
+    );
+  });
+
+  it("LLM streams text piece by piece, then returns the whole reply", async () => {
     const llm = new OpenAiCompatibleLlm(`${base}/v1`, MOCK_KEY, "mock-llm");
-    const reply = await llm.chat([{ role: "user", content: "hi" }], []);
-    expect(reply).toEqual({ text: "You said: hi", toolCalls: [] });
+    const pieces: string[] = [];
+    const reply = await llm.chat([{ role: "user", content: "hi" }], [], (p) =>
+      pieces.push(p),
+    );
+    const whole = "You said: hi. How can I help you today?";
+    expect(reply).toEqual({ text: whole, toolCalls: [] });
+    expect(pieces.length).toBe(9); // one per word
+    expect(pieces.join("")).toBe(whole);
+  });
+
+  it("LLM streams a tool call whose arguments arrive in pieces", async () => {
+    const llm = new OpenAiCompatibleLlm(`${base}/v1`, MOCK_KEY, "mock-llm");
+    const reply = await llm.chat(
+      [{ role: "user", content: "what time do you open?" }],
+      [],
+      () => {},
+    );
+    expect(reply.text).toBe("");
+    expect(reply.toolCalls).toEqual([
+      {
+        id: "call_1",
+        type: "function",
+        function: { name: "getClinicInfo", arguments: '{"topic":"hours"}' },
+      },
+    ]);
+  });
+
+  it("LLM with a wrong key fails before streaming", async () => {
+    const llm = new OpenAiCompatibleLlm(`${base}/v1`, "wrong", "mock-llm");
+    await expect(
+      llm.chat([{ role: "user", content: "hi" }], [], () => {}),
+    ).rejects.toThrow("LLM failed: HTTP 401 Invalid API key");
   });
 });
 
@@ -115,5 +207,22 @@ describe("errorText", () => {
     );
     expect(errorText(err)).toBe("fetch failed (ECONNREFUSED)");
     expect(errorText(new Error("plain"))).toBe("plain");
+  });
+});
+
+describe("STT stream fallback switch in the mock", () => {
+  it("--break-stt-stream makes the stream fail with a fatal error", async () => {
+    const broken = createMockServer(() => {}, { breakSttStream: true });
+    await new Promise<void>((done) => broken.listen(0, done));
+    const port = (broken.address() as AddressInfo).port;
+    const stream = new SarvamSttStream(
+      `http://localhost:${port}`,
+      MOCK_KEY,
+    ).open();
+    stream.send(new Int16Array(1600));
+    await expect(stream.finish()).rejects.toThrow(
+      "STT stream failed: internal_error: mock: stream broken on purpose",
+    );
+    broken.close();
   });
 });

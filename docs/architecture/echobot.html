@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EchoBot architecture</title>
-<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and the browser player. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame or of startup, and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
+<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and the browser player. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame, startup, one reply turn or a streaming turn (streaming STT, LLM sentences, chunked TTS with fallback), and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -70,18 +70,20 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 <body>
 <section class="band">
   <h1>One socket, one call: from your voice to the bot's reply</h1>
-  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn) and Phase C (STT → LLM with tools → TTS → player, against the mock). Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
+  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn), Phase C (STT → LLM with tools → TTS → player) and Phase D (streaming STT, LLM and TTS with REST fallback, bot states), all against the mock. Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
   <div class="bar">
     <div class="grp" id="phases"><span>Phase</span>
       <button data-ph="all" aria-pressed="true">All</button>
       <button data-ph="A" aria-pressed="false">A · audio in</button>
       <button data-ph="B" aria-pressed="false">B · VAD</button>
       <button data-ph="C" aria-pressed="false">C · reply</button>
+      <button data-ph="D" aria-pressed="false">D · streaming</button>
     </div>
     <div class="grp" id="traces"><span>Trace</span>
       <button data-tr="frame" aria-pressed="false">A frame's journey</button>
       <button data-tr="startup" aria-pressed="false">Startup + connect</button>
       <button data-tr="turn" aria-pressed="false">One turn (C)</button>
+      <button data-tr="stream" aria-pressed="false">Streaming turn (D)</button>
       <button id="prev" aria-label="Previous step">◀</button>
       <button id="next" aria-label="Next step">▶</button>
     </div>
@@ -96,7 +98,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 
 <section class="band main" style="padding-top:0">
   <figure style="margin:0">
-    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 1250" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet."></svg></div>
+    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 1650" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet. Phase D streams all three: audio goes to STT while you speak, LLM text is cut into sentences as it arrives, and TTS audio is played chunk by chunk, each with a REST fallback."></svg></div>
     <figcaption class="lede" style="margin-top:8px;font-size:14px">Lanes show where code runs. Every wire is labelled with what travels on it.</figcaption>
   </figure>
   <aside class="panel" id="panel" aria-live="polite"></aside>
@@ -149,7 +151,7 @@ const NODES = [
     why: "A fixed list can never serve /../.env.", fail: "JS sent as text/html → addModule refuses the worklet." },
   { id: "conn", c: "C1", r: 1, ph: "A", t: "server.ts · wss", s: "1 socket = 1 CallSession",
     file: "src/server.ts", fn: "wss.on(\"connection\")", in: "WebSocket upgrade", out: "new CallSession(id, deps) + hello",
-    code: "new CallSession(callId, { vadModel, turnOptions, vadDebug, stt, llm, tts, send, sendAudio })",
+    code: "new CallSession(callId, { vadModel, turnOptions, vadDebug, stt, sttStream, llm, tts, ttsStream, send, sendAudio })",
     why: "Per-call state lives in the session, deps are passed in. Adapters are shared: they hold settings, no call data.", fail: "Globals → two tabs write into one WAV, one VAD memory." },
   { id: "onaudio", c: "C1", r: 2, ph: "A", t: "CallSession.onAudio", s: "640 B? · bufferToInt16",
     file: "src/session/call-session.ts", fn: "onAudio(buf)", in: "Buffer, 640 B", out: "Int16Array(320) → frames[] + queue",
@@ -180,7 +182,7 @@ const NODES = [
     code: "if (silenceMs >= endSilenceMs) return \"speech_end\"",
     why: "Two thresholds (hysteresis) + minimum speech = no flicker, coughs ignored.", fail: "One threshold → start/end flicker around 0.5. No reset of speechMs → coughs add up." },
   { id: "env", c: "D", r: 0, ph: "A", t: ".env → config.ts", s: "PORT · END_SILENCE_MS · keys",
-    file: "src/config.ts", fn: "loadConfig / readConfig", in: ".env (gitignored)", out: "{ port, endSilenceMs, vadDebug, provider URLs + keys, ttsSpeaker }",
+    file: "src/config.ts", fn: "loadConfig / readConfig", in: ".env (gitignored)", out: "{ port, endSilenceMs, vadDebug, provider URLs + keys, ttsSpeaker, sttStream, ttsStream }",
     code: "sarvamApiKey: readText(env, \"SARVAM_API_KEY\")",
     why: "The only file that reads process.env; bad values or a missing key stop startup with a clear message.", fail: "Typo silently undefined deep in code; keys leaked if .env committed." },
   { id: "model", c: "D", r: 4, ph: "B", t: "silero_vad.onnx", s: "loaded once at startup",
@@ -213,21 +215,21 @@ const NODES = [
     code: "this.turns = this.turns.then(() => this.runTurn(n, samples))",
     why: "Own queue: a slow API never holds up VAD frames. Chained: two quick sentences are answered in order. Never throws.", fail: "A throwing turn rejects the chain: unhandled rejection, every later turn lost (break-test)." },
   { id: "ask", c: "C1", r: 9, ph: "C", t: "askLlm", s: "tool loop · max 3 rounds",
-    file: "src/llm/ask.ts", fn: "askLlm(llm, history)", in: "history: system + past turns + new user text", out: "reply text; history grows",
+    file: "src/llm/ask.ts", fn: "askLlm(llm, history, onText)", in: "history: system + past turns + new user text", out: "reply text; history grows",
     code: "for (let round = 1; round <= MAX_TOOL_ROUNDS; round++)",
     why: "The API is stateless: the history we send is its memory. Every tool_call gets one tool message back.", fail: "Only the last message sent → \"saw 1\", bot forgets the name (break-test). No round limit → loops and bills forever." },
   { id: "speak", c: "C1", r: 10, ph: "C", t: "speak / turnFailed", s: "TTS → socket · sorry line",
     file: "src/session/call-session.ts", fn: "speak(), turnFailed()", in: "reply text, or an error", out: "binary PCM16 via sendAudio; error JSON",
-    code: "await this.speak(turnNumber, SORRY[lang], lang)",
+    code: "await this.speak(turnNumber, \"sorry\", SORRY[lang], lang)",
     why: "A provider error must never leave the caller in silence. On LLM error the turn is rolled back: history.length = historyBefore.", fail: "LLM 401 with no fallback → caller hears nothing. With it: error JSON + 2.94 s sorry line (run with LLM_API_KEY=wrong)." },
   { id: "stt", c: "C2", r: 8, ph: "C", t: "SarvamStt", s: "saaras:v4 · REST · multipart",
     file: "src/providers/sarvam-stt.ts", fn: "transcribe(pcm)", in: "Int16 utterance", out: "{ text, lang } (lang null if not gu/hi/en)",
     code: "form.append(\"file\", new Blob([wav], { type: \"audio/wav\" }), \"utt.wav\")",
     why: "The API wants a file; the WAV header tells it 16 kHz. language_code=unknown: callers switch language.", fail: "Wrong key → \"STT failed: HTTP 403 Invalid API key\" (checkOk reads Sarvam's error.message)." },
-  { id: "llm", c: "C2", r: 9, ph: "C", t: "OpenAiCompatibleLlm", s: "any /chat/completions",
-    file: "src/providers/openai-llm.ts", fn: "chat(messages, tools)", in: "messages + tools JSON", out: "{ text, toolCalls }",
-    code: "const message = body.choices?.[0]?.message",
-    why: "One adapter for Sarvam, OpenAI, Groq…: change provider in .env, not code. Guard: choices can be empty.", fail: "Unguarded empty choices → \"cannot read 'message'\" instead of a clear error." },
+  { id: "llm", c: "C2", r: 9, ph: "C", t: "OpenAiCompatibleLlm", s: "any /chat/completions · stream",
+    file: "src/providers/openai-llm.ts", fn: "chat(messages, tools, onText)", in: "messages + tools JSON, stream: true", out: "onText(piece) while streaming; then { text, toolCalls }",
+    code: "for await (const bytes of res.body) { for (const data of sse.push(bytes)) ... }",
+    why: "One adapter for Sarvam, OpenAI, Groq…: change provider in .env, not code. Since Phase D it streams (SSE).", fail: "Wrong key → \"LLM failed: HTTP 401\" before any byte streams (checkOk runs first)." },
   { id: "tools", c: "C2", r: 10, ph: "C", t: "runToolCall", s: "validate args · never throws",
     file: "src/llm/tools.ts", fn: "runToolCall(call) + validateClinicArgs", in: "tool_call, arguments = JSON string", out: "{ hours } or { error }",
     code: "args = JSON.parse(call.function.arguments || \"{}\")",
@@ -236,14 +238,55 @@ const NODES = [
     file: "src/providers/sarvam-tts.ts", fn: "synthesize(text, lang)", in: "text + language_code + speaker", out: "Int16 16 kHz (base64 WAVs joined)",
     code: "speech_sample_rate: SAMPLE_RATE  // API default is 22050",
     why: "Ask for the pipeline's rate, then check the WAV header: a wrong rate throws instead of playing slow.", fail: "Line removed → \"TTS returned 22050 Hz, expected 16000\" (break-test)." },
-  { id: "mock", c: "D", r: 9, ph: "C", t: "mock :9999 / Sarvam", s: "same API shape, no key",
+  { id: "mock", c: "D", r: 9, ph: "C", t: "mock :9999 / Sarvam", s: "REST + LLM SSE, no key",
     file: "src/mock/mock-server.ts", fn: "createMockServer(log)", in: "the 3 HTTP requests", out: "STT: 3 lines in turn · LLM: tool call for \"time\" · TTS: 300 Hz tone",
     code: "if (req.headers[\"api-subscription-key\"] !== MOCK_KEY) sendError(res, 403, ...)",
     why: "Build and test every step with no key and no cost. Tests start it on port 0.", fail: "Mock down → \"fetch failed (ECONNREFUSED)\", and no sorry line is possible (TTS is down too)." },
-  { id: "replywav", c: "D", r: 11, ph: "C", t: "reply-N-K.wav", s: "what the bot said",
-    file: "recordings/", fn: "speak → writeWav", in: "Int16 16 kHz", out: "WAV, 16000 Hz header",
-    code: "writeWav(`reply-${callId}-${turnNumber}.wav`, pcm)",
+  { id: "replywav", c: "D", r: 11, ph: "C", t: "reply-N-K-P.wav", s: "what the bot said, per part",
+    file: "recordings/", fn: "speak → writeWav", in: "Int16 16 kHz (chunks joined)", out: "WAV, 16000 Hz header",
+    code: "writeWav(`reply-${callId}-${turnNumber}-${part}.wav`, concatPcm(sent))",
     why: "Debug habit: if it sounds wrong in the browser, this tells TTS from player.", fail: "No file → can't tell which side broke the sound." },
+  // ---------------- Phase D: streaming ----------------
+  { id: "sttlive", c: "C1", r: 12, ph: "D", t: "openSttStream", s: "speech_start → open · send",
+    file: "src/session/call-session.ts", fn: "openSttStream(), processFrame, endUtterance", in: "pre-roll chunks, then each 512-sample chunk", out: "SttStream.send(); at speech_end finish()",
+    code: "streamed = this.liveStt.finish().catch((err) => err as Error)",
+    why: "STT hears the sentence while it is spoken; finish() runs at speech_end, not when the turn starts. .catch makes a failure a value: no unhandled rejection.", fail: "Pre-roll not sent → stream gets 36864 samples, REST 40960: first word lost (break-test)." },
+  { id: "say", c: "C1", r: 13, ph: "D", t: "say() sentence chain", s: "speak sentence 1 early, in order",
+    file: "src/session/call-session.ts", fn: "runTurn → say(sentence)", in: "one finished sentence", out: "speech = speech.then(speak)",
+    code: "speech = speech.then(async () => { await this.speak(turnNumber, String(n), sentence, lang) })",
+    why: "TTS of sentence 1 starts while the LLM writes sentence 2; the promise chain keeps them in order. After one TTS error the rest of the turn is skipped.", fail: "No chain → sentence 2 can play before 1. No splitter → nothing spoken until the LLM is done." },
+  { id: "speakd", c: "C1", r: 14, ph: "D", t: "speak() stream + fallback", s: "chunk → socket · REST if 0 sent",
+    file: "src/session/call-session.ts", fn: "speak(turn, part, text, lang)", in: "sentence text + lang", out: "binary PCM16 per chunk; reply-N-K-P.wav",
+    code: "if (sent.length > 0) { throw err } ... play(await this.deps.tts.synthesize(text, lang))",
+    why: "Stream fails before any audio → REST says the whole sentence. Fails half-way → stop; repeating it from the start sounds worse.", fail: "No fallback → a dead TTS socket = silence. TTS_STREAM=0 → REST only (compare: first audio 415 ms vs 35 ms on the mock)." },
+  { id: "state", c: "C1", r: 15, ph: "D", t: "ConversationState", s: "listening · thinking · speaking",
+    file: "src/session/state.ts", fn: "moveTo(next), canMove(from, to)", in: "next state", out: "log + {type:\"state\"} on change",
+    code: "speaking: [\"listening\"],  // stays speaking between sentences",
+    why: "Phase E asks \"is the bot speaking?\" here. A table of allowed moves turns a wrong order into a thrown error, not a silent bug.", fail: "Drop the finally → turn 2 throws \"bad state change speaking → thinking\" (break-test: 8 tests fail)." },
+  { id: "botstate", c: "B", r: 15, ph: "D", t: "Bot state line", s: "bot: listening / thinking / speaking",
+    file: "public/index.html", fn: "socket.onmessage, msg.type === \"state\"", in: "{type:\"state\", state}", out: "text on the page",
+    code: "botEl.textContent = \"bot: \" + msg.state",
+    why: "See the server's state live while talking: useful for barge-in tests.", fail: "Without it you can't tell \"thinking\" (waiting on APIs) from \"listening\"." },
+  { id: "sttws", c: "C2", r: 12, ph: "D", t: "SarvamSttStream", s: "realtime WS · endpointing manual",
+    file: "src/providers/sarvam-stt-stream.ts", fn: "open() → SarvamSttSession: send, finish, close", in: "Int16 chunks", out: "Promise<{ text, lang }> from transcript.final",
+    code: "if (this.socket.readyState === WebSocket.OPEN) send else this.pending.push(text)",
+    why: "Our VAD decides turns (manual), Sarvam only transcribes. Audio sent before the handshake is queued, not lost. 4 s timeout → REST.", fail: "Bad key → 403 on the handshake; fatal error event → \"STT stream failed: …\" → session uses REST." },
+  { id: "split", c: "C2", r: 13, ph: "D", t: "SentenceSplitter", s: ". ! ? । + space · ≥12 chars",
+    file: "src/llm/sentences.ts", fn: "push(text) → sentences[], flush()", in: "streamed text pieces", out: "finished sentences",
+    code: "if (!/\\s/.test(this.buffer[i + 1])) continue",
+    why: "Waits for the char after the mark: \"2.5\" stays whole, and a stream that stops at the dot isn't cut early. \"Dr.\" and short \"Yes.\" don't split.", fail: "Without the look-ahead, \"rupees.\" is cut before \" Ok\" arrives (break-test)." },
+  { id: "ttsws", c: "C2", r: 14, ph: "D", t: "SarvamTtsStream", s: "WS · linear16 16 kHz · 1 socket/sentence",
+    file: "src/providers/sarvam-tts-stream.ts", fn: "stream(text, lang, onAudio)", in: "text + lang", out: "onAudio(Int16 chunk) … resolves on event final",
+    code: "output_audio_codec: \"linear16\"  // raw PCM16: no header, no decoding",
+    why: "config → text → flush; flush needed because text under 50 chars waits. PcmBytesJoiner carries an odd byte to the next chunk. Content type must be audio/pcm.", fail: "Drop the carry → every later sample shifted one byte = loud static (break-test: 3 fail)." },
+  { id: "sse", c: "C2", r: 15, ph: "D", t: "SseReader + StreamAccumulator", s: "half lines · UTF-8 cuts · tool pieces",
+    file: "src/providers/sse.ts, stream-reply.ts", fn: "SseReader.push(bytes), StreamAccumulator.add(chunk)", in: "raw bytes of the HTTP body", out: "data payloads → text pieces + joined tool calls",
+    code: "this.partial = lines.pop() ?? \"\"  // last piece has no \\n yet",
+    why: "The network cuts anywhere, even inside a 3-byte Gujarati letter (TextDecoder stream: true). Last chunk can be choices: [] (usage only).", fail: "Parsing each network chunk as JSON → \"Unexpected end of JSON\" on the first half line." },
+  { id: "mockws", c: "D", r: 13, ph: "D", t: "mock WS endpoints", s: "/speech-to-text-realtime/ws · /text-to-speech/ws",
+    file: "src/mock/mock-server.ts", fn: "addStreams → sttStream, ttsStream", in: "WS upgrade with api-subscription-key", out: "transcript.final; base64 PCM chunks of 3201 B (odd on purpose) + final",
+    code: "npm run mock -- --break-stt-stream  // fatal error after the first audio",
+    why: "TTS made 5× faster than real time, sent chunk by chunk, so REST vs stream latency can be compared without a key.", fail: "Mock kept reading after its fatal close → it ate a transcript (bug found by the e2e run, fixed with a dead flag)." },
 ];
 
 // fo / to = shift the start / end point along the box side (px), ly = move the label.
@@ -280,6 +323,20 @@ const EDGES = [
   { id: "e30", f: "speak", t: "player", k: "data", ph: "C", l: "binary PCM16 16 kHz" },
   { id: "e31", f: "player", t: "speaker", k: "data", ph: "C", l: "Float32 48 kHz" },
   { id: "e32", f: "tts", t: "replywav", k: "data", ph: "C", l: "save" },
+  { id: "e33", f: "collector", t: "sttlive", k: "data", ph: "D", l: "pre-roll + chunks", ly: -70 },
+  { id: "e34", f: "sttlive", t: "sttws", k: "data", ph: "D", l: "Int16 512" },
+  { id: "e35", f: "sttws", t: "mockws", k: "data", ph: "D", l: "audio_input b64" },
+  { id: "e36", f: "sttws", t: "runturn", k: "data", ph: "D", l: "transcript.final", to: -18 },
+  { id: "e37", f: "mock", t: "sse", k: "data", ph: "D", l: "SSE bytes", fo: 14 },
+  { id: "e38", f: "sse", t: "ask", k: "data", ph: "D", l: "pieces + tool calls", to: 14, ly: 60 },
+  { id: "e39", f: "ask", t: "split", k: "data", ph: "D", l: "onText(piece)", fo: -14 },
+  { id: "e40", f: "split", t: "say", k: "data", ph: "D", l: "sentence" },
+  { id: "e41", f: "say", t: "speakd", k: "data", ph: "D", l: "in order" },
+  { id: "e42", f: "speakd", t: "ttsws", k: "data", ph: "D", l: "text, lang" },
+  { id: "e43", f: "ttsws", t: "mockws", k: "data", ph: "D", l: "config·text·flush" },
+  { id: "e44", f: "speakd", t: "player", k: "data", ph: "D", l: "PCM16 chunk" },
+  { id: "e45", f: "speakd", t: "state", k: "startup", ph: "D", l: "moveTo()" },
+  { id: "e46", f: "state", t: "botstate", k: "event", ph: "D", l: "state JSON" },
 ];
 
 const TRACES = {
@@ -321,17 +378,34 @@ const TRACES = {
     { n: ["player", "speaker"], e: ["e31"], x: "PcmPlayer blends neighbours: <b>3 output samples per input</b> at 48 kHz. Queue empty → \"drained\"." },
     { n: ["ask", "speak", "tts"], e: ["e27", "e28"], x: "Failure path: LLM 401 → history rolled back → <b>error JSON + sorry line</b> in the caller's language. Never silence." },
   ],
+  stream: [
+    { n: ["detector", "collector", "sttlive"], e: ["e33"], x: "speech_start: <b>open an SttStream</b> and send the pre-roll at once. The handshake is still running, so the adapter queues it." },
+    { n: ["sttlive", "sttws", "mockws"], e: ["e34", "e35"], x: "Every 32 ms chunk → <b>{event:\"audio_input\", audio: base64}</b>. endpointing=manual: our VAD decides where a sentence ends." },
+    { n: ["sttlive", "sttws"], e: ["e34"], x: "speech_end: <b>finish()</b> sends speech_end right away. Its promise is caught into a value, so a failure can't crash Node before the turn awaits it." },
+    { n: ["sttws", "runturn"], e: ["e36"], x: "<b>transcript.final {text, language}</b> → +153 ms on the mock. Turn 2: already there (+0 ms). Failure → REST on the saved utterance (stt box)." },
+    { n: ["state", "botstate"], e: ["e46"], x: "Turn starts: <b>listening → thinking</b>, sent as {type:\"state\"}. The page shows \"bot: thinking\"." },
+    { n: ["ask", "llm", "mock"], e: ["e24", "e25"], x: "<b>stream: true</b>: the reply comes back as server-sent events, word by word (40 ms apart on the mock)." },
+    { n: ["mock", "sse", "ask"], e: ["e37", "e38"], x: "SseReader glues <b>half lines</b> and cut UTF-8 letters; StreamAccumulator skips <b>choices: []</b> and joins tool-call arguments per index." },
+    { n: ["ask", "split", "say"], e: ["e39", "e40"], x: "Each piece → SentenceSplitter. <b>Sentence 1 ready at +297 ms</b>, while the LLM writes on (done at +548 ms)." },
+    { n: ["say", "speakd", "ttsws", "mockws"], e: ["e41", "e42", "e43"], x: "One TTS socket per sentence: <b>config (linear16, 16000) → text → flush</b>. Sentences queue on a promise chain: never out of order." },
+    { n: ["speakd", "player"], e: ["e44"], x: "Each base64 chunk → PcmBytesJoiner → <b>sent to the browser at once</b>. First audio: 35 ms stream vs 415 ms REST on the mock." },
+    { n: ["speakd", "state", "botstate"], e: ["e45", "e46"], x: "First chunk: <b>thinking → speaking</b>. It stays speaking between sentences; the turn's finally moves it to listening." },
+    { n: ["speakd", "tts"], e: [], x: "Failure path: stream dies <b>before any audio</b> → REST says the sentence. After some audio → error JSON, no repeat. STT_STREAM=0 / TTS_STREAM=0 = REST only." },
+  ],
 };
 
 const FORMATS = [
   ["Mic → worklet", "Float32 −1..1, 48 kHz (or 44.1)", "128 samples / call"],
   ["Worklet → server", "PCM16 mono 16 kHz, little-endian", "320 samples = 640 B = 20 ms"],
   ["Server → Silero", "Float32 (÷32768), 64 context + chunk", "512 samples = 32 ms"],
-  ["Server → browser (text)", "JSON: hello, speech_start/end, transcript, reply, error", "tiny"],
+  ["Server → browser (text)", "JSON: hello, speech_start/end, state, transcript, reply, error", "tiny"],
   ["Server → STT", "multipart/form-data, file = WAV PCM16 16 kHz", "32 000 B per second of speech"],
+  ["Server → STT stream (D)", "JSON {event:\"audio_input\", audio: base64 PCM16 16 kHz}", "512 samples = 1024 B per message"],
+  ["LLM stream (D)", "SSE: data: {chunk} lines; delta.content, delta.tool_calls[index]; last choices: [] + usage; data: [DONE]", "one line per token or word"],
+  ["TTS stream → server (D)", "JSON audio: base64 raw PCM16 16 kHz (linear16, no header), then event final", "~3200 B chunks, may be odd"],
   ["LLM", "JSON: messages + tools in; choices[0].message out (arguments = JSON string)", "max_tokens 300"],
   ["TTS → server", "JSON audios[] = base64 WAV, asked for 16 kHz", "+33% for base64"],
-  ["Server → browser (binary)", "PCM16 mono 16 kHz, one message per reply", "32 000 B per second"],
+  ["Server → browser (binary)", "PCM16 mono 16 kHz, one message per chunk (stream) or per sentence (REST)", "32 000 B per second"],
   ["Player → speaker", "Float32 −1..1 at 48 kHz (linear interpolation)", "128 samples / call"],
   ["Disk", "WAV: 44 B header + PCM16 16 kHz (utt, reply, out)", "32 000 B per second"],
 ];
@@ -365,7 +439,7 @@ for (const k of ["data", "event", "startup"]) {
 }
 
 for (const L of LANES) {
-  el("rect", { x: L.x, y: 6, width: L.w, height: 1236, rx: 10, class: "lanebg" }, svg);
+  el("rect", { x: L.x, y: 6, width: L.w, height: 1636, rx: 10, class: "lanebg" }, svg);
   txt(svg, L.x + 12, 30, "lanehd", L.t);
 }
 

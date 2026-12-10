@@ -28,6 +28,12 @@ export class UtteranceCollector {
     }
   }
 
+  // The chunks of the utterance so far (pre-roll included). Streaming STT sends
+  // these at speech_start, then each new chunk as it comes.
+  collected(): Int16Array[] {
+    return [...(this.current ?? [])];
+  }
+
   start(): void {
     this.current = this.preRoll; // the pre-roll already holds the chunk that triggered start
     this.preRoll = [];

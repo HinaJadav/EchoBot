@@ -1,10 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { InferenceSession } from "onnxruntime-node";
-import { bufferToInt16, FRAME_BYTES, SAMPLE_RATE } from "../audio/pcm.js";
+import {
+  bufferToInt16,
+  concatPcm,
+  FRAME_BYTES,
+  SAMPLE_RATE,
+} from "../audio/pcm.js";
 import { encodeWav } from "../audio/wav.js";
 import { parseMessage } from "../protocol/messages.js";
 import { askLlm } from "../llm/ask.js";
+import { SentenceSplitter } from "../llm/sentences.js";
 import { SYSTEM_PROMPT } from "../llm/prompt.js";
 import { errorText } from "../providers/http.js";
 import type {
@@ -12,13 +18,18 @@ import type {
   Lang,
   LanguageModel,
   SpeechToText,
+  StreamingSpeechToText,
+  StreamingTextToSpeech,
+  SttStream,
   TextToSpeech,
+  Transcript,
 } from "../providers/providers.js";
 import { rms } from "../vad/energy.js";
 import { Rechunker } from "../vad/rechunker.js";
 import { SileroVad, VAD_CHUNK, VAD_CHUNK_MS } from "../vad/silero.js";
 import { TurnDetector, type TurnOptions } from "../vad/turn-detector.js";
 import { UtteranceCollector } from "../vad/utterance.js";
+import { ConversationState } from "./state.js";
 
 const RECORDINGS_DIR = "recordings";
 const PRE_ROLL_MS = 300; // audio kept from before the speech was confirmed
@@ -37,9 +48,11 @@ export type SessionDeps = {
   turnOptions: TurnOptions;
   vadDebug: boolean;
   send: (msg: object) => void; // JSON message to this call's browser
-  stt: SpeechToText; // shared adapter; holds no per-call data
+  stt: SpeechToText; // REST, shared adapter (no per-call data); also the fallback
+  sttStream: StreamingSpeechToText | null; // null = REST only (STT_STREAM=0)
   llm: LanguageModel;
-  tts: TextToSpeech;
+  tts: TextToSpeech; // REST: always there, also the fallback
+  ttsStream: StreamingTextToSpeech | null; // null = REST only (TTS_STREAM=0)
   sendAudio: (pcm: Int16Array) => void; // binary message: bot speech, PCM16 16 kHz
 };
 
@@ -53,6 +66,9 @@ export class CallSession {
   private readonly detector: TurnDetector;
   private readonly utterance: UtteranceCollector;
   private utteranceCount = 0;
+  // Proof that the queue loses nothing: at the end of a call, both counts must match.
+  private framesIn = 0;
+  private framesDone = 0;
   // Promise queue: each frame's work starts only after the previous frame's work is done,
   // so chunks reach Silero (which has memory) in the order they were spoken.
   private queue: Promise<void> = Promise.resolve();
@@ -63,6 +79,10 @@ export class CallSession {
   private readonly history: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
   ];
+  // Streaming STT of the utterance being spoken now; null between utterances.
+  private liveStt: SttStream | null = null;
+  // listening / thinking / speaking. Each change is logged and sent to the browser.
+  private readonly state: ConversationState;
 
   constructor(callId: number, deps: SessionDeps) {
     this.callId = callId;
@@ -73,6 +93,10 @@ export class CallSession {
     this.utterance = new UtteranceCollector(
       Math.ceil(preRollMs / VAD_CHUNK_MS),
     );
+    this.state = new ConversationState((from, to) => {
+      this.log(`state ${from} → ${to}`);
+      this.deps.send({ type: "state", state: to });
+    });
     this.log("connected");
   }
 
@@ -85,6 +109,7 @@ export class CallSession {
     }
     const frame = bufferToInt16(buf);
     this.frames.push(frame);
+    this.framesIn += 1;
     this.queue = this.queue
       .then(() => this.processFrame(frame))
       .catch((err) =>
@@ -117,16 +142,28 @@ export class CallSession {
     void this.finish();
   }
 
+  // Frames received vs frames through VAD. Equal once settled() resolves.
+  get frameCounts(): { in: number; done: number } {
+    return { in: this.framesIn, done: this.framesDone };
+  }
+
   private async processFrame(frame: Int16Array): Promise<void> {
+    // Counted first: a frame that fails VAD is still "done" (logged, skipped), not lost.
+    this.framesDone += 1;
     for (const chunk of this.rechunker.push(frame)) {
       const prob = await this.vad.probability(chunk);
       if (this.deps.vadDebug) {
         this.log(`prob ${prob.toFixed(2)}  rms ${Math.round(rms(chunk))}`);
       }
       this.utterance.add(chunk);
+      // Inside an utterance: this chunk goes to STT now, not after the caller stops.
+      if (this.liveStt !== null) {
+        this.liveStt.send(chunk);
+      }
       const event = this.detector.update(prob, VAD_CHUNK_MS);
       if (event === "speech_start") {
         this.utterance.start();
+        this.openSttStream();
         this.log("speech_start");
         this.deps.send({ type: "speech_start" });
       } else if (event === "speech_end") {
@@ -145,17 +182,81 @@ export class CallSession {
       samples,
     );
     const turnNumber = this.utteranceCount;
-    this.turns = this.turns.then(() => this.runTurn(turnNumber, samples));
+    // finish() now, not when the turn starts: Sarvam can finalize while an earlier
+    // turn is still running. .catch turns a failure into a value, because a rejected
+    // promise that nobody awaits yet crashes Node ("unhandled rejection").
+    let streamed: Promise<Transcript | Error> | null = null;
+    if (this.liveStt !== null) {
+      streamed = this.liveStt.finish().catch((err: unknown) => err as Error);
+      this.liveStt = null;
+    }
+    this.turns = this.turns.then(() =>
+      this.runTurnWithState(turnNumber, samples, streamed),
+    );
+  }
+
+  // speech_start: open a stream and send what we already have (pre-roll included).
+  private openSttStream(): void {
+    if (this.deps.sttStream === null) {
+      return;
+    }
+    try {
+      this.liveStt = this.deps.sttStream.open();
+    } catch (err) {
+      this.log(`stt stream not opened (${errorText(err)}), REST will be used`);
+      return;
+    }
+    for (const chunk of this.utterance.collected()) {
+      this.liveStt.send(chunk);
+    }
+  }
+
+  // The stream's transcript if it worked, else REST on the saved utterance audio.
+  private async transcribe(
+    turnNumber: number,
+    samples: Int16Array,
+    streamed: Promise<Transcript | Error> | null,
+  ): Promise<Transcript> {
+    const startedAt = performance.now();
+    const ms = () => Math.round(performance.now() - startedAt);
+    if (streamed !== null) {
+      const result = await streamed;
+      if (!(result instanceof Error)) {
+        this.log(`turn ${turnNumber}: stt (stream) +${ms()} ms`);
+        return result;
+      }
+      this.log(
+        `turn ${turnNumber}: stt stream failed (${errorText(result)}), using REST`,
+      );
+    }
+    const heard = await this.deps.stt.transcribe(samples);
+    this.log(`turn ${turnNumber}: stt (REST) +${ms()} ms`);
+    return heard;
+  }
+
+  // thinking while the turn runs, back to listening when it ends, however it ends.
+  private async runTurnWithState(
+    turnNumber: number,
+    samples: Int16Array,
+    streamed: Promise<Transcript | Error> | null,
+  ): Promise<void> {
+    this.state.moveTo("thinking");
+    try {
+      await this.runTurn(turnNumber, samples, streamed);
+    } finally {
+      this.state.moveTo("listening");
+    }
   }
 
   // One turn. Never throws: a provider error is logged and reported, and the call goes on.
   private async runTurn(
     turnNumber: number,
     samples: Int16Array,
+    streamed: Promise<Transcript | Error> | null,
   ): Promise<void> {
     let heard;
     try {
-      heard = await this.deps.stt.transcribe(samples);
+      heard = await this.transcribe(turnNumber, samples, streamed);
     } catch (err) {
       await this.turnFailed(turnNumber, "stt", err, DEFAULT_LANG);
       return;
@@ -171,37 +272,101 @@ export class CallSession {
 
     const historyBefore = this.history.length;
     this.history.push({ role: "user", content: heard.text });
+
+    // Each finished sentence goes to TTS at once, while the LLM keeps writing.
+    // A promise chain keeps them in order: sentence 2 is never heard before 1.
+    const startedAt = performance.now();
+    const ms = () => Math.round(performance.now() - startedAt);
+    const splitter = new SentenceSplitter();
+    let speech: Promise<void> = Promise.resolve();
+    let sentenceCount = 0;
+    let ttsBroken = false;
+    const say = (sentence: string) => {
+      sentenceCount += 1;
+      const n = sentenceCount;
+      this.log(`turn ${turnNumber}: sentence ${n} ready +${ms()} ms`);
+      speech = speech.then(async () => {
+        if (ttsBroken) {
+          return; // TTS already failed this turn: one error is enough
+        }
+        try {
+          await this.speak(turnNumber, String(n), sentence, lang);
+          this.log(`turn ${turnNumber}: sentence ${n} sent +${ms()} ms`);
+        } catch (err) {
+          // The reply is on screen; we just can't say it. Log and go on.
+          ttsBroken = true;
+          await this.turnFailed(turnNumber, "tts", err, lang);
+        }
+      });
+    };
+
     let replyText;
     try {
-      replyText = await askLlm(this.deps.llm, this.history);
+      replyText = await askLlm(this.deps.llm, this.history, (piece) => {
+        for (const sentence of splitter.push(piece)) {
+          say(sentence);
+        }
+      });
     } catch (err) {
       // Undo this turn (user message + any half-done tool rounds): an unanswered
       // user message or tool call breaks the next request.
       this.history.length = historyBefore;
+      await speech; // sentences already queued finish first, then the sorry
       await this.turnFailed(turnNumber, "llm", err, lang);
       return;
     }
-    this.log(`turn ${turnNumber}: reply "${replyText}"`);
+    this.log(`turn ${turnNumber}: llm done +${ms()} ms "${replyText}"`);
     this.deps.send({ type: "reply", text: replyText });
-    if (replyText === "") {
-      return; // nothing to say (TTS rejects empty text)
+    // The last sentence has no space after it, so only flush() gives it to us.
+    // Empty reply → null → nothing to say (TTS rejects empty text).
+    const rest = splitter.flush();
+    if (rest !== null) {
+      say(rest);
     }
-    try {
-      await this.speak(turnNumber, replyText, lang);
-    } catch (err) {
-      // The reply is already on screen; we just can't say it. Log and go on.
-      await this.turnFailed(turnNumber, "tts", err, lang);
-    }
+    await speech;
   }
 
-  // TTS → browser. Also saves reply-N-K.wav: listen to exactly what was sent.
-  private async speak(turnNumber: number, text: string, lang: Lang) {
-    const pcm = await this.deps.tts.synthesize(text, lang);
-    this.deps.sendAudio(pcm);
+  // TTS → browser, chunk by chunk when streaming. Saves reply-<call>-<turn>-<part>.wav:
+  // listen to exactly what was sent.
+  private async speak(
+    turnNumber: number,
+    part: string,
+    text: string,
+    lang: Lang,
+  ) {
+    const startedAt = performance.now();
+    const sent: Int16Array[] = [];
+    const play = (pcm: Int16Array) => {
+      if (sent.length === 0) {
+        const ms = Math.round(performance.now() - startedAt);
+        this.log(`turn ${turnNumber}: part ${part} first audio after ${ms} ms`);
+      }
+      this.state.moveTo("speaking");
+      this.deps.sendAudio(pcm);
+      sent.push(pcm);
+    };
+    if (this.deps.ttsStream === null) {
+      play(await this.deps.tts.synthesize(text, lang));
+    } else {
+      try {
+        await this.deps.ttsStream.stream(text, lang, play);
+      } catch (err) {
+        // Half a sentence already played: saying it again from the start sounds worse
+        // than stopping. Nothing played yet: REST can still say all of it.
+        if (sent.length > 0) {
+          throw err;
+        }
+        this.log(
+          `turn ${turnNumber}: tts stream failed (${errorText(err)}), using REST`,
+        );
+        play(await this.deps.tts.synthesize(text, lang));
+      }
+    }
+    const pcm = concatPcm(sent);
     this.log(
-      `turn ${turnNumber}: spoke ${(pcm.length / SAMPLE_RATE).toFixed(2)} s`,
+      `turn ${turnNumber}: spoke ${(pcm.length / SAMPLE_RATE).toFixed(2)} s in ${sent.length} chunks "${text}"`,
     );
-    void this.writeWav(`reply-${this.callId}-${turnNumber}.wav`, pcm);
+    void this.writeWav(`reply-${this.callId}-${turnNumber}-${part}.wav`, pcm);
   }
 
   // Reports the error, then tries to say sorry. If TTS itself is down, all we can do is log.
@@ -218,7 +383,7 @@ export class CallSession {
       return;
     }
     try {
-      await this.speak(turnNumber, SORRY[lang], lang);
+      await this.speak(turnNumber, "sorry", SORRY[lang], lang);
     } catch (sorryErr) {
       this.log(
         `turn ${turnNumber}: could not say sorry: ${errorText(sorryErr)}`,
@@ -235,6 +400,7 @@ export class CallSession {
       this.endUtterance();
     }
     this.detector.reset();
+    this.log(`frames: ${this.framesIn} in, ${this.framesDone} through VAD`);
     if (this.frames.length === 0) {
       return;
     }

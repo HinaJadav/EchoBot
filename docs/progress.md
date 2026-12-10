@@ -35,16 +35,24 @@ Status: ✅ done · ▶ next · ⬜ later
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost   | ▶      |
-| 11  | Streaming LLM + sentence split | SSE, half lines, `choices: []`, speak sentence 1 early      | TTS starts before the LLM finishes               | ⬜     |
-| 12  | Streaming TTS               | audio chunks while TTS is still generating                     | first audio arrives sooner than step 9           | ⬜     |
-| 13  | Streaming STT + REST fallback | open/close per turn, fall back when it fails                 | kill the stream → turn still works via REST      | ⬜     |
+| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost   | ✅     |
+| 11  | Streaming LLM + sentence split | SSE, half lines, `choices: []`, speak sentence 1 early      | TTS starts before the LLM finishes               | ✅ (mock)     |
+| 12  | Streaming TTS               | audio chunks while TTS is still generating                     | first audio arrives sooner than step 9           | ✅ (mock)     |
+| 13  | Streaming STT + REST fallback | open/close per turn, fall back when it fails                 | kill the stream → turn still works via REST      | ✅ (mock)     |
+
+Phase D on the mock (2026-12-10, `test-data/speech-3s.wav`, 2 turns):
+
+- Step 10: `frames: 150 in, 150 through VAD`; states `listening → thinking → speaking → listening` per turn.
+- Step 11: sentence 1 sent to the caller at +331 ms, LLM finished at +548 ms.
+- Step 12: first audio of a sentence 415 ms → 35 ms (REST vs stream; mock TTS = 5× real time).
+- Step 13: `npm run mock -- --break-stt-stream` → `stt stream failed (...), using REST`, both turns answered.
+- Not tried on real Sarvam yet: TTS WebSocket (`linear16` chunks), realtime STT (`endpointing=manual`), LLM `stream: true` with tool calls. `STT_STREAM=0` / `TTS_STREAM=0` switch each back to REST.
 
 ## Phase E: Barge-in
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 14  | Barge-in                    | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once | ⬜     |
+| 14  | Barge-in                    | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once | ▶      |
 | 15  | False barge-in guard        | minimum speech time, coughs vs words                           | a cough doesn't interrupt, a word does           | ⬜     |
 
 ## Phase F: Measure and go real
@@ -52,7 +60,14 @@ Status: ✅ done · ▶ next · ⬜ later
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
 | 16  | Latency per step + test caller | timestamps per step, median and p95, `endSilenceMs`         | report printed after 20 mock turns               | ⬜     |
-| 17  | Real Sarvam keys (ask first) | real errors, real numbers, tuning `END_SILENCE_MS`            | median/p95 from 20+ real turns in 3 languages    | ⬜     |
+| 17  | Real Sarvam keys (ask first) | real errors, real numbers, tuning `END_SILENCE_MS`            | median/p95 from 20+ real turns in 3 languages    | ◐ REST works (see below) |
+
+Step 17 so far (2026-12-10, real Sarvam REST, browser, 3 turns, Phase C code unchanged):
+
+- Turn 1: STT heard "Hello, my name is Hina Jadhav..." (en-IN); LLM replied as Shree Clinic receptionist; TTS 7.34 s.
+- Turn 2: "time of Shree Clinic" → "open Monday to Saturday from 10 am to 1 pm and 5 pm to 8 pm" (matches `getClinicInfo`); TTS 4.86 s.
+- Turn 3: emergency question → "no information" (did not invent); TTS 9.05 s.
+- Still open: streaming STT/TTS/LLM on real Sarvam, latency median/p95, Gujarati and Hindi turns.
 
 Phase 0 is done when the checklist at the end of `docs/lessons/lesson-05-echo-bot.md` is ticked.
 

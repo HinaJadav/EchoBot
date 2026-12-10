@@ -3,3 +3,4 @@ node_modules/
 *.wav
 !**/speech-sample.wav
 package-lock.json
+.claude/worktrees/

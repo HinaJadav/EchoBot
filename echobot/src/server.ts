@@ -6,7 +6,9 @@ import { loadConfig } from "./config.js";
 import { CallSession } from "./session/call-session.js";
 import { OpenAiCompatibleLlm } from "./providers/openai-llm.js";
 import { SarvamStt } from "./providers/sarvam-stt.js";
+import { SarvamSttStream } from "./providers/sarvam-stt-stream.js";
 import { SarvamTts } from "./providers/sarvam-tts.js";
+import { SarvamTtsStream } from "./providers/sarvam-tts-stream.js";
 import { loadSileroModel } from "./vad/silero.js";
 import { DEFAULT_TURN_OPTIONS, type TurnOptions } from "./vad/turn-detector.js";
 
@@ -32,8 +34,21 @@ const tts = new SarvamTts(
   config.sarvamApiKey,
   config.ttsSpeaker,
 );
+// Streaming STT/TTS, if on. The REST adapters stay: they are the fallback when a stream fails.
+let sttStream: SarvamSttStream | null = null;
+if (config.sttStream) {
+  sttStream = new SarvamSttStream(config.sarvamBaseUrl, config.sarvamApiKey);
+}
+let ttsStream: SarvamTtsStream | null = null;
+if (config.ttsStream) {
+  ttsStream = new SarvamTtsStream(
+    config.sarvamBaseUrl,
+    config.sarvamApiKey,
+    config.ttsSpeaker,
+  );
+}
 console.log(
-  `providers: STT + TTS ${config.sarvamBaseUrl}, LLM ${config.llmBaseUrl} (${config.llmModel})`,
+  `providers: STT + TTS ${config.sarvamBaseUrl}, LLM ${config.llmBaseUrl} (${config.llmModel}), STT_STREAM=${config.sttStream ? 1 : 0}, TTS_STREAM=${config.ttsStream ? 1 : 0}`,
 );
 // ESM has no __dirname; import.meta.dirname is this file's folder (Node 20.11+).
 const PUBLIC_DIR = path.join(import.meta.dirname, "..", "public");
@@ -91,8 +106,10 @@ wss.on("connection", (socket) => {
     turnOptions,
     vadDebug: config.vadDebug,
     stt: stt,
+    sttStream: sttStream,
     llm: llm,
     tts: tts,
+    ttsStream: ttsStream,
     sendAudio: (pcm) => {
       if (socket.readyState === WebSocket.OPEN) {
         // Send exactly this array's bytes (a view may sit inside a bigger buffer).

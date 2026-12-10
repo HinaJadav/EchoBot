@@ -21,6 +21,7 @@ EchoBot: Phase 0 of **ClinicDesk AI** (a voice agent that answers clinic calls a
   - "commit note" → reply with the commit message only, one line, nothing else. Also end every finished step with this line unasked, so I can review and say "commit".
   - "commit" → make that commit. Reply with one short line.
   - "push" → push it. Reply with one short line.
+- Never create a branch yourself. Commit and push only to the branch I'm on (`main`); stage only your own files.
 - Start every fix or explanation with two lines, each one simple sentence:
   - `PROBLEM: "..."`: what is wrong.
   - `SOLUTION: "..."`: what fixes it.
@@ -78,9 +79,11 @@ Debug habit: save a WAV at every stage and listen.
 ## Status
 
 - Lessons 1–5 written; all projects type-check; Lesson 1 tests pass; Lessons 4–5 tested only against `mock-server.ts`.
-- Not yet tested with real Sarvam APIs: REST and streaming STT/TTS, and whether Sarvam's LLM streams tool calls in the standard OpenAI format. If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
+- `echobot/` Phase C works on real Sarvam REST (2026-12-10, browser, 3 turns): STT (en-IN), LLM with `getClinicInfo` tool call (hours answer matched the tool data; unknown question → "no information", not invented), TTS played back.
+- Not yet tested with real Sarvam APIs: streaming STT/TTS, and whether Sarvam's LLM streams tool calls in the standard OpenAI format. If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
 - `echobot/` is my from-scratch rebuild of the echo bot, one step per commit; plan and current step in `docs/progress.md`.
-- Next: run the echo bot with real keys, collect median/p95 over 20+ turns, tune `END_SILENCE_MS`, then Phase 1 (telephony WebSocket + real booking tools).
+- `echobot/` Phase D (streaming LLM/TTS/STT with REST fallback) works on the mock only.
+- Next: `echobot/` Phase E (barge-in); then latency, real median/p95 over 20+ turns, then Phase 1 (telephony + real booking tools).
 
 ## Routing table
 
