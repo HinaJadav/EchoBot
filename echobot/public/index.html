@@ -15,8 +15,8 @@
     <p id="bot">bot: listening</p>
     <p>
       <small
-        >Use headphones: the bot can't yet ignore its own voice from the speaker
-        (Phase D/E).</small
+        >Talk over the bot to stop it (barge-in). Headphones are safest: on a
+        loud speaker the bot's own voice can stop it.</small
       >
     </p>
     <div id="chat"></div>
@@ -72,6 +72,13 @@
           addLine("You", msg.text);
         } else if (msg.type === "reply") {
           addLine("Bot", msg.text);
+        } else if (msg.type === "clear") {
+          // Barge-in: drop the bot audio still queued in the player, at once.
+          if (player !== null) {
+            player.port.postMessage("clear");
+          }
+        } else if (msg.type === "interrupted") {
+          addLine("Bot (cut off, you heard)", msg.heard);
         } else if (msg.type === "state") {
           botEl.textContent = "bot: " + msg.state;
         } else if (msg.type === "error") {

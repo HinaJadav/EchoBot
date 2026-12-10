@@ -83,7 +83,8 @@ Debug habit: save a WAV at every stage and listen.
 - Not yet tested with real Sarvam APIs: streaming STT/TTS, and whether Sarvam's LLM streams tool calls in the standard OpenAI format. If a real call fails: read the provider's error, check docs.sarvam.ai, fix the adapter and the mock so they match.
 - `echobot/` is my from-scratch rebuild of the echo bot, one step per commit; plan and current step in `docs/progress.md`.
 - `echobot/` Phase D (streaming LLM/TTS/STT with REST fallback) works on the mock only.
-- Next: `echobot/` Phase E (barge-in); then latency, real median/p95 over 20+ turns, then Phase 1 (telephony + real booking tools).
+- `echobot/` Phase E (barge-in + cough guard) works on the mock only (`send-wav --twice`); not tried with a real mic and speaker.
+- Next: `echobot/` Phase F (latency median/p95 over 20+ turns, then real Sarvam), then Phase 1 (telephony + real booking tools).
 
 ## Routing table
 

@@ -11,20 +11,21 @@ npm run mock                # terminal 1: fake STT / LLM / TTS on :9999 (no key,
 npm start                   # terminal 2: then open http://localhost:8080
 ```
 
-Use headphones: until barge-in (Phase E) the bot can hear its own voice from the speaker.
+Talk over the bot to stop it (barge-in). Headphones are safest: on a loud speaker the browser's echo cancellation may let the bot's own voice through, and that stops it.
 
 ## Scripts
 
-| Command                                 | Does                                                                      |
-| --------------------------------------- | ------------------------------------------------------------------------- |
-| `npm start`                             | runs the server with `tsx` (no build step)                                |
-| `npm run mock`                          | fake Sarvam STT/TTS + OpenAI-style LLM on port 9999                       |
-| `npm run mock -- --break-stt-stream`    | same, but the STT WebSocket fails: proves the REST fallback               |
-| `npm run send-wav -- <file.wav> [port]` | test caller: plays a 16 kHz mono WAV in as mic frames (port default 8080) |
-| `npm test`                              | runs Vitest tests (`src/**/*.test.ts`)                                    |
-| `npm run lint`                          | ESLint                                                                    |
-| `npm run format`                        | Prettier rewrites files                                                   |
-| `npm run check`                         | tsc + ESLint + Prettier check + tests (pre-commit)                        |
+| Command                                     | Does                                                                                         |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `npm start`                                 | runs the server with `tsx` (no build step)                                                   |
+| `npm run mock`                              | fake Sarvam STT/TTS + OpenAI-style LLM on port 9999                                          |
+| `npm run mock -- --break-stt-stream`        | same, but the STT WebSocket fails: proves the REST fallback                                  |
+| `npm run send-wav -- <file.wav> [port]`     | test caller: plays a 16 kHz mono WAV in as mic frames (port default 8080)                    |
+| `npm run send-wav -- <file.wav> --realtime` | same, at 20 ms per frame like a real mic; `--twice` plays it again over the reply (barge-in) |
+| `npm test`                                  | runs Vitest tests (`src/**/*.test.ts`)                                                       |
+| `npm run lint`                              | ESLint                                                                                       |
+| `npm run format`                            | Prettier rewrites files                                                                      |
+| `npm run check`                             | tsc + ESLint + Prettier check + tests (pre-commit)                                           |
 
 ## Structure
 

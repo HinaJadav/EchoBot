@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { InferenceSession } from "onnxruntime-node";
+import { setTimeout as sleep } from "node:timers/promises";
 import { beforeAll, describe, expect, it } from "vitest";
 import { FRAME_BYTES } from "../audio/pcm.js";
 import type {
@@ -20,6 +21,9 @@ beforeAll(async () => {
 });
 
 // test-data/speech-3s.wav (speech, pause, speech) + 1 s of silence so the last turn ends.
+// VAD (measured): utterance 1 = 0.22-1.95 s, speech_end at frame 126; utterance 2
+// is a 0.3 s burst starting at frame ~140.
+const UTTERANCE_1_END = 135; // frames: utterance 1 + its speech_end, not utterance 2
 function callFrames(): Buffer[] {
   const wav = fs.readFileSync("test-data/speech-3s.wav");
   const pcm = Buffer.concat([wav.subarray(44), Buffer.alloc(32000)]);
@@ -77,7 +81,14 @@ async function runCallWithSession(
     send: (msg) => sent.push(msg as Sent),
     sendAudio: (pcm) => sent.push({ type: "audio", samples: pcm.length }),
   });
-  for (const frame of callFrames()) {
+  // A polite caller: says utterance 1, waits for the whole reply, then goes on.
+  // (All at once, utterance 2 would arrive while the bot speaks = barge-in.)
+  const frames = callFrames();
+  for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+    session.onAudio(frame);
+  }
+  await session.settled();
+  for (const frame of frames.slice(UTTERANCE_1_END)) {
     session.onAudio(frame);
   }
   await session.settled();
@@ -363,5 +374,183 @@ describe("CallSession streaming STT", () => {
     );
     expect(transcripts(sent).length).toBe(2);
     expect(sent.filter((m) => m.type === "error")).toEqual([]);
+  });
+});
+
+// Polls until check() is true (the session works in the background).
+async function waitUntil(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    if (check()) {
+      return;
+    }
+    await sleep(10);
+  }
+  throw new Error("waitUntil: timed out after 3 s");
+}
+
+describe("CallSession barge-in", () => {
+  it("stops LLM, TTS and playback; history keeps only what the caller heard", async () => {
+    let turn = 0;
+    const stt: SpeechToText = {
+      transcribe: async () => {
+        turn += 1;
+        return { text: `question ${turn}`, lang: "en-IN" };
+      },
+    };
+    const seen: string[][] = []; // what the LLM got, per request
+    let llmAborted = false;
+    const llm: LanguageModel = {
+      chat: async (messages, _tools, onText, signal) => {
+        seen.push(messages.map((m) => String(m.content)));
+        if (seen.length > 1) {
+          onText("ok");
+          return { text: "ok", toolCalls: [] };
+        }
+        onText("We open at ten. ");
+        try {
+          await sleep(2000, undefined, { signal: signal }); // still "thinking"
+        } catch (err) {
+          llmAborted = true;
+          throw err;
+        }
+        onText("We close at eight.");
+        return { text: "We open at ten. We close at eight.", toolCalls: [] };
+      },
+    };
+    const spoken: string[] = [];
+    const oneSecondTts: TextToSpeech = {
+      synthesize: async (text) => {
+        spoken.push(text);
+        return new Int16Array(16000); // 1 s per sentence
+      },
+    };
+    const sent: Sent[] = [];
+    const session = new CallSession(901, {
+      vadModel: model,
+      turnOptions: DEFAULT_TURN_OPTIONS,
+      vadDebug: false,
+      stt: stt,
+      sttStream: null,
+      llm: llm,
+      tts: oneSecondTts,
+      ttsStream: null,
+      send: (msg) => sent.push(msg as Sent),
+      sendAudio: (pcm) => sent.push({ type: "audio", samples: pcm.length }),
+    });
+    const frames = callFrames();
+    for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    // Bot starts "We open at ten." (1 s). After ~0.6 s the caller talks over it.
+    await waitUntil(() => sent.some((m) => m.state === "speaking"));
+    await sleep(600);
+    for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await session.settled();
+
+    // 1. LLM stopped mid-reply, sentence 2 never went to TTS.
+    expect(llmAborted).toBe(true);
+    expect(spoken).toEqual(["We open at ten.", "ok"]);
+    // 2. Browser told to drop its queue, and no audio of turn 1 after that.
+    const clearAt = sent.findIndex((m) => m.type === "clear");
+    expect(clearAt).toBeGreaterThan(-1);
+    const nextTranscript = sent.findIndex(
+      (m, i) => i > clearAt && m.type === "transcript",
+    );
+    const between = sent.slice(clearAt, nextTranscript);
+    expect(between.filter((m) => m.type === "audio")).toEqual([]);
+    // 3. ~60% of "We open at ten." played → 2 of its 4 words heard.
+    expect(sent.find((m) => m.type === "interrupted")?.heard).toBe("We open");
+    // 4. Turn 2's LLM sees the cut reply, not the full one.
+    expect(seen[1].slice(1)).toEqual(["question 1", "We open", "question 2"]);
+    expect(sent.filter((m) => m.type === "error")).toEqual([]);
+  });
+
+  it("also stops when the caller was already mid-sentence as the bot began", async () => {
+    let turn = 0;
+    const stt: SpeechToText = {
+      transcribe: async () => {
+        turn += 1;
+        return { text: `question ${turn}`, lang: "en-IN" };
+      },
+    };
+    const slowLlm: LanguageModel = {
+      chat: async (_messages, _tools, onText) => {
+        await sleep(300); // thinking: the caller starts talking during this
+        onText("Sure.");
+        return { text: "Sure.", toolCalls: [] };
+      },
+    };
+    const sent: Sent[] = [];
+    const session = new CallSession(902, {
+      vadModel: model,
+      turnOptions: DEFAULT_TURN_OPTIONS,
+      vadDebug: false,
+      stt: stt,
+      sttStream: null,
+      llm: slowLlm,
+      tts: { synthesize: async () => new Int16Array(32000) }, // 2 s
+      ttsStream: null,
+      send: (msg) => sent.push(msg as Sent),
+      sendAudio: (pcm) => sent.push({ type: "audio", samples: pcm.length }),
+    });
+    const frames = callFrames();
+    for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await waitUntil(() => sent.some((m) => m.state === "thinking"));
+    // Caller starts again (speech_start while the bot is only thinking)...
+    for (const frame of frames.slice(0, 40)) {
+      session.onAudio(frame);
+    }
+    // ...and is still talking when the bot's audio starts.
+    await waitUntil(() => sent.some((m) => m.state === "speaking"));
+    for (const frame of frames.slice(40, UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await session.settled();
+    const types = sent.map((m) => m.type);
+    expect(types.indexOf("clear")).toBeGreaterThan(-1);
+    // Only one speech_start in the second batch: the barge-in came without a new one.
+    expect(types.filter((t) => t === "speech_start").length).toBe(2);
+  });
+
+  it("a short burst (the fixture's 0.3 s sound) over the bot does not stop it", async () => {
+    let n = 0;
+    // Turn 1 "hello"; turn 2 is the burst: STT finds no words in it.
+    const sttCough: SpeechToText = {
+      transcribe: async () => {
+        n += 1;
+        return { text: n === 1 ? "hello" : "", lang: "en-IN" };
+      },
+    };
+    const sent: Sent[] = [];
+    const session = new CallSession(903, {
+      vadModel: model,
+      turnOptions: DEFAULT_TURN_OPTIONS,
+      vadDebug: false,
+      stt: sttCough,
+      sttStream: null,
+      llm: echoLlm,
+      tts: { synthesize: async () => new Int16Array(24000) }, // 1.5 s
+      ttsStream: null,
+      send: (msg) => sent.push(msg as Sent),
+      sendAudio: (pcm) => sent.push({ type: "audio", samples: pcm.length }),
+    });
+    const frames = callFrames();
+    for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await waitUntil(() => sent.some((m) => m.state === "speaking"));
+    // The burst + 1 s of silence, while the bot is still speaking.
+    for (const frame of frames.slice(UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await session.settled();
+    const types = sent.map((m) => m.type);
+    expect(types.filter((t) => t === "speech_start").length).toBe(2); // VAD heard it
+    expect(types).not.toContain("clear"); // but the bot kept talking
+    expect(types).not.toContain("interrupted");
   });
 });

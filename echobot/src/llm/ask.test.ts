@@ -107,3 +107,20 @@ describe("askLlm streaming", () => {
     expect(pieces).toEqual(["Let me check. ", "We open ", "at 10."]);
   });
 });
+
+describe("askLlm barge-in", () => {
+  it("aborted while the model picks a tool: the tool never runs, nothing added", async () => {
+    const history: ChatMessage[] = [{ role: "user", content: "book 10 am" }];
+    const controller = new AbortController();
+    const llm: LanguageModel = {
+      chat: async () => {
+        controller.abort(); // the caller starts talking during this request
+        return askHours;
+      },
+    };
+    await expect(
+      askLlm(llm, history, () => {}, controller.signal),
+    ).rejects.toThrow(/aborted/);
+    expect(history.map((m) => m.role)).toEqual(["user"]); // no tool call, no result
+  });
+});

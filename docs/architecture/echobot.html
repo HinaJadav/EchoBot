@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EchoBot architecture</title>
-<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and the browser player. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame, startup, one reply turn or a streaming turn (streaming STT, LLM sentences, chunked TTS with fallback), and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
+<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and the browser player. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame, startup, one reply turn or a streaming turn (streaming STT, LLM sentences, chunked TTS with fallback) or a barge-in (caller talks over the bot: abort, clear, history cut to what was heard), and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -70,7 +70,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 <body>
 <section class="band">
   <h1>One socket, one call: from your voice to the bot's reply</h1>
-  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn), Phase C (STT → LLM with tools → TTS → player) and Phase D (streaming STT, LLM and TTS with REST fallback, bot states), all against the mock. Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
+  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn), Phase C (STT → LLM with tools → TTS → player), Phase D (streaming STT, LLM and TTS with REST fallback, bot states) and Phase E (barge-in: talk over the bot and it stops; a cough doesn't), all against the mock. Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
   <div class="bar">
     <div class="grp" id="phases"><span>Phase</span>
       <button data-ph="all" aria-pressed="true">All</button>
@@ -78,12 +78,14 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
       <button data-ph="B" aria-pressed="false">B · VAD</button>
       <button data-ph="C" aria-pressed="false">C · reply</button>
       <button data-ph="D" aria-pressed="false">D · streaming</button>
+      <button data-ph="E" aria-pressed="false">E · barge-in</button>
     </div>
     <div class="grp" id="traces"><span>Trace</span>
       <button data-tr="frame" aria-pressed="false">A frame's journey</button>
       <button data-tr="startup" aria-pressed="false">Startup + connect</button>
       <button data-tr="turn" aria-pressed="false">One turn (C)</button>
       <button data-tr="stream" aria-pressed="false">Streaming turn (D)</button>
+      <button data-tr="bargein" aria-pressed="false">Barge-in (E)</button>
       <button id="prev" aria-label="Previous step">◀</button>
       <button id="next" aria-label="Next step">▶</button>
     </div>
@@ -98,7 +100,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 
 <section class="band main" style="padding-top:0">
   <figure style="margin:0">
-    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 1650" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet. Phase D streams all three: audio goes to STT while you speak, LLM text is cut into sentences as it arrives, and TTS audio is played chunk by chunk, each with a REST fallback."></svg></div>
+    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 1950" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet. Phase D streams all three: audio goes to STT while you speak, LLM text is cut into sentences as it arrives, and TTS audio is played chunk by chunk, each with a REST fallback. Phase E: speech over the bot (300 ms voiced) aborts the LLM and TTS, clears the browser player and keeps only the heard words in the history."></svg></div>
     <figcaption class="lede" style="margin-top:8px;font-size:14px">Lanes show where code runs. Every wire is labelled with what travels on it.</figcaption>
   </figure>
   <aside class="panel" id="panel" aria-live="polite"></aside>
@@ -262,7 +264,7 @@ const NODES = [
   { id: "state", c: "C1", r: 15, ph: "D", t: "ConversationState", s: "listening · thinking · speaking",
     file: "src/session/state.ts", fn: "moveTo(next), canMove(from, to)", in: "next state", out: "log + {type:\"state\"} on change",
     code: "speaking: [\"listening\"],  // stays speaking between sentences",
-    why: "Phase E asks \"is the bot speaking?\" here. A table of allowed moves turns a wrong order into a thrown error, not a silent bug.", fail: "Drop the finally → turn 2 throws \"bad state change speaking → thinking\" (break-test: 8 tests fail)." },
+    why: "bargeIn() asks \"is the bot speaking?\" here; speaking now lasts until the browser has played the audio. A table of allowed moves turns a wrong order into a thrown error, not a silent bug.", fail: "Drop the finally → turn 2 throws \"bad state change speaking → thinking\" (break-test: 8 tests fail)." },
   { id: "botstate", c: "B", r: 15, ph: "D", t: "Bot state line", s: "bot: listening / thinking / speaking",
     file: "public/index.html", fn: "socket.onmessage, msg.type === \"state\"", in: "{type:\"state\", state}", out: "text on the page",
     code: "botEl.textContent = \"bot: \" + msg.state",
@@ -287,6 +289,42 @@ const NODES = [
     file: "src/mock/mock-server.ts", fn: "addStreams → sttStream, ttsStream", in: "WS upgrade with api-subscription-key", out: "transcript.final; base64 PCM chunks of 3201 B (odd on purpose) + final",
     code: "npm run mock -- --break-stt-stream  // fatal error after the first audio",
     why: "TTS made 5× faster than real time, sent chunk by chunk, so REST vs stream latency can be compared without a key.", fail: "Mock kept reading after its fatal close → it ate a transcript (bug found by the e2e run, fixed with a dead flag)." },
+  { id: "clearbox", c: "B", r: 16, ph: "E", t: "player \"clear\"", s: "drop queued bot audio",
+    file: "public/index.html + pcm-play.js", fn: "socket.onmessage → player.port.postMessage(\"clear\") → PcmPlayer.clear()", in: "{type:\"clear\"}", out: "empty play queue: silence within one 128-sample block",
+    code: "else if (msg.type === \"clear\") { player.port.postMessage(\"clear\") }",
+    why: "The server sends audio faster than real time, so seconds of reply wait in the browser. Only the browser can drop them.", fail: "No clear → the bot keeps talking for seconds after it 'stopped' on the server." },
+  { id: "cutline", c: "B", r: 17, ph: "E", t: "Cut-off line", s: "Bot (cut off, you heard): …",
+    file: "public/index.html", fn: "socket.onmessage, msg.type === \"interrupted\"", in: "{type:\"interrupted\", heard}", out: "chat line",
+    code: "addLine(\"Bot (cut off, you heard)\", msg.heard)",
+    why: "Shows what the history now holds: the reply line above it is what the LLM wrote, this is what you heard.", fail: "You can't check the history fix by eye." },
+  { id: "bargein", c: "C1", r: 16, ph: "E", t: "bargeIn()", s: "abort · clear · listening",
+    file: "src/session/call-session.ts", fn: "processFrame → bargeIn()", in: "caller inside an utterance + state speaking + guard true", out: "turnAbort.abort(), playback.clear(), {type:\"clear\"}, state → listening",
+    code: "if (this.detector.isSpeaking && this.state.current === \"speaking\") { if (this.bargeInGuard.update(prob, VAD_CHUNK_MS)) this.bargeIn() }",
+    why: "Checked on every chunk, not only at speech_start: the caller may already be mid-sentence when the bot starts. One AbortController per turn stops LLM + TTS together.", fail: "speech_start-only rule → mock run: bot talked 3 s over the caller (test 'mid-sentence' fails, clear never sent)." },
+  { id: "waitplay", c: "C1", r: 17, ph: "E", t: "waitForPlayback", s: "speaking until played",
+    file: "src/session/call-session.ts", fn: "runTurnWithState → waitForPlayback(signal)", in: "playback.endsAtMs", out: "resolves when played, or at once on abort",
+    code: "await sleep(left, undefined, { signal: signal }).catch(() => {})",
+    why: "All audio is sent long before it is heard. The turn (and \"speaking\") must last until playback ends, or barge-in would only work for the first ~0.5 s.", fail: "State goes listening while the browser still plays → talking over the bot does nothing." },
+  { id: "keepheard", c: "C1", r: 18, ph: "E", t: "keepOnlyHeard", s: "history = what was heard",
+    file: "src/session/call-session.ts", fn: "keepOnlyHeard(turn, historyStart, parts)", in: "history, SpokenPart[], interruptedAtMs", out: "user msg + {assistant: heard}; {type:\"interrupted\"}",
+    code: "this.history.length = historyStart + 1; ... this.history.push({ role: \"assistant\", content: heard })",
+    why: "Runs after the turn ends, when nothing can still push to history. Drops tool rounds of the cut turn. Heard nothing → undo the turn (an unanswered user message breaks the next request).", fail: "LLM 'remembers' saying what the caller never heard (break-test: heard is undefined, test fails)." },
+  { id: "guard", c: "C2", r: 16, ph: "E", t: "BargeInGuard", s: "≥300 ms voiced over the bot",
+    file: "src/session/barge-in.ts", fn: "update(prob, chunkMs) / reset()", in: "Silero prob per 32 ms chunk while caller and bot overlap", out: "true = barge in now",
+    code: "if (prob >= this.voiceThreshold) this.voicedMs += chunkMs; return this.voicedMs >= BARGE_IN_MS",
+    why: "Step 15: a cough or 'hmm' (~0.2-0.3 s) must not cut the bot off. Only voiced chunks count; reset when the overlap ends, so two coughs don't add up.", fail: "BARGE_IN_MS = 0 → the fixture's 0.3 s burst stops the bot (5 tests fail)." },
+  { id: "clock", c: "C2", r: 17, ph: "E", t: "PlaybackClock", s: "when each chunk plays",
+    file: "src/session/barge-in.ts", fn: "add(samples, nowMs), clear(nowMs), endsAtMs", in: "samples sent + time sent", out: "{startMs, endMs} of that chunk",
+    code: "const startMs = Math.max(nowMs, this.endMs); this.endMs = startMs + (samples * 1000) / SAMPLE_RATE",
+    why: "The browser plays chunks back to back, so the server can work out playback time with no extra messages. Phase 1 phones: Twilio 'mark' events do the same job.", fail: "No clock → no idea when the bot is really quiet, or what was heard." },
+  { id: "heard", c: "C2", r: 18, ph: "E", t: "heardText", s: "whole sentences + cut by time",
+    file: "src/session/barge-in.ts", fn: "heardText(parts, atMs)", in: "SpokenPart[] {text, startMs, endMs}, barge-in time", out: "the words the caller heard",
+    code: "const count = Math.floor(words.length * played)",
+    why: "Finished sentences are kept whole; the one playing is cut by the share of its audio played. An estimate: words aren't all the same length.", fail: "Full reply kept → next answer builds on words the caller never heard." },
+  { id: "sendwav", c: "D", r: 16, ph: "E", t: "send-wav --twice", s: "test caller talks over the bot",
+    file: "scripts/send-wav.ts", fn: "play(frames) at 20 ms/frame; waits for state speaking", in: "16 kHz mono WAV", out: "frames in real time; prints server JSON with times",
+    code: "while (botState !== \"speaking\") await sleep(10); await sleep(500); await play(frames)",
+    why: "Barge-in depends on wall-clock time, so frames must arrive at real speed (--realtime). --twice replays the file 0.5 s into the reply.", fail: "Frames sent all at once → VAD runs ahead of playback; timing tells you nothing." },
 ];
 
 // fo / to = shift the start / end point along the box side (px), ly = move the label.
@@ -337,6 +375,16 @@ const EDGES = [
   { id: "e44", f: "speakd", t: "player", k: "data", ph: "D", l: "PCM16 chunk" },
   { id: "e45", f: "speakd", t: "state", k: "startup", ph: "D", l: "moveTo()" },
   { id: "e46", f: "state", t: "botstate", k: "event", ph: "D", l: "state JSON" },
+  { id: "e47", f: "state", t: "bargein", k: "startup", ph: "E", l: "speaking?" },
+  { id: "e48", f: "guard", t: "bargein", k: "data", ph: "E", l: "≥300 ms → true" },
+  { id: "e49", f: "bargein", t: "clearbox", k: "event", ph: "E", l: "{type:clear}" },
+  { id: "e50", f: "bargein", t: "ttsws", k: "startup", ph: "E", l: "abort() → close", fo: -20, ly: -30 },
+  { id: "e51", f: "bargein", t: "llm", k: "startup", ph: "E", l: "abort() → fetch", fo: -26, ly: -120 },
+  { id: "e52", f: "speakd", t: "clock", k: "data", ph: "E", l: "add(samples)", fo: 20, ly: 40 },
+  { id: "e53", f: "clock", t: "waitplay", k: "data", ph: "E", l: "endsAtMs" },
+  { id: "e54", f: "heard", t: "keepheard", k: "data", ph: "E", l: "heard text" },
+  { id: "e55", f: "keepheard", t: "cutline", k: "event", ph: "E", l: "{type:interrupted}" },
+  { id: "e56", f: "clock", t: "heard", k: "data", ph: "E", l: "part times" },
 ];
 
 const TRACES = {
@@ -392,13 +440,23 @@ const TRACES = {
     { n: ["speakd", "state", "botstate"], e: ["e45", "e46"], x: "First chunk: <b>thinking → speaking</b>. It stays speaking between sentences; the turn's finally moves it to listening." },
     { n: ["speakd", "tts"], e: [], x: "Failure path: stream dies <b>before any audio</b> → REST says the sentence. After some audio → error JSON, no repeat. STT_STREAM=0 / TTS_STREAM=0 = REST only." },
   ],
+  bargein: [
+    { n: ["speakd", "clock"], e: ["e52"], x: "Each chunk sent → <b>PlaybackClock.add</b>: start = max(now, end of the previous chunk). The mock makes audio 5× faster than real time, so <b>sent ≠ heard</b>." },
+    { n: ["clock", "waitplay"], e: ["e53"], x: "LLM done, all audio sent: the turn <b>waits until endsAtMs</b> and stays \"speaking\". Barge-in is still possible until the last word plays." },
+    { n: ["state", "bargein"], e: ["e47"], x: "Every 32 ms chunk: caller inside an utterance <b>and</b> bot speaking? Checked per chunk, not only at speech_start: the caller may be mid-sentence when the bot starts." },
+    { n: ["guard", "bargein"], e: ["e48"], x: "BargeInGuard counts <b>voiced</b> chunks over the bot: ≥300 ms → stop. Mock: caller starts at 3.61 s, clear at 3.89 s. The fixture's 0.3 s burst: no stop." },
+    { n: ["bargein", "llm", "ttsws"], e: ["e50", "e51"], x: "<b>abort()</b>: the LLM fetch closes (no more tokens billed), the TTS socket closes (Sarvam stops generating), queued sentences are skipped, play() drops any late chunk." },
+    { n: ["bargein", "clearbox", "player"], e: ["e49"], x: "<b>{type:\"clear\"}</b> → PcmPlayer.clear(): the browser's queued reply is gone at once. State → listening." },
+    { n: ["clock", "heard", "keepheard"], e: ["e56", "e54"], x: "Turn ends: history = user message + <b>heardText(parts, interruptedAt)</b>. Mock: \"You said:\" out of \"You said: Hello, my name is Hina. How can I help you today?\"" },
+    { n: ["keepheard", "cutline"], e: ["e55"], x: "<b>{type:\"interrupted\", heard}</b> → chat line. Next turn the LLM sees the cut reply; tool rounds of the cut turn are dropped." },
+  ],
 };
 
 const FORMATS = [
   ["Mic → worklet", "Float32 −1..1, 48 kHz (or 44.1)", "128 samples / call"],
   ["Worklet → server", "PCM16 mono 16 kHz, little-endian", "320 samples = 640 B = 20 ms"],
   ["Server → Silero", "Float32 (÷32768), 64 context + chunk", "512 samples = 32 ms"],
-  ["Server → browser (text)", "JSON: hello, speech_start/end, state, transcript, reply, error", "tiny"],
+  ["Server → browser (text)", "JSON: hello, speech_start/end, state, transcript, reply, error, clear (E), interrupted {heard} (E)", "tiny"],
   ["Server → STT", "multipart/form-data, file = WAV PCM16 16 kHz", "32 000 B per second of speech"],
   ["Server → STT stream (D)", "JSON {event:\"audio_input\", audio: base64 PCM16 16 kHz}", "512 samples = 1024 B per message"],
   ["LLM stream (D)", "SSE: data: {chunk} lines; delta.content, delta.tool_calls[index]; last choices: [] + usage; data: [DONE]", "one line per token or word"],
@@ -439,7 +497,7 @@ for (const k of ["data", "event", "startup"]) {
 }
 
 for (const L of LANES) {
-  el("rect", { x: L.x, y: 6, width: L.w, height: 1636, rx: 10, class: "lanebg" }, svg);
+  el("rect", { x: L.x, y: 6, width: L.w, height: 1936, rx: 10, class: "lanebg" }, svg);
   txt(svg, L.x + 12, 30, "lanehd", L.t);
 }
 

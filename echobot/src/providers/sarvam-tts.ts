@@ -15,7 +15,11 @@ export class SarvamTts implements TextToSpeech {
     this.speaker = speaker;
   }
 
-  async synthesize(text: string, lang: Lang): Promise<Int16Array> {
+  async synthesize(
+    text: string,
+    lang: Lang,
+    signal?: AbortSignal,
+  ): Promise<Int16Array> {
     const res = await fetch(`${this.baseUrl}/text-to-speech`, {
       method: "POST",
       headers: {
@@ -31,6 +35,7 @@ export class SarvamTts implements TextToSpeech {
         speech_sample_rate: SAMPLE_RATE,
         output_audio_codec: "wav", // WAV header lets us check the rate we really got
       }),
+      signal: signal, // barge-in: drop the request, we won't play its audio
     });
     await checkOk(res, "TTS");
     return parseTtsResponse(await res.json());

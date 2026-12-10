@@ -26,9 +26,15 @@ export interface StreamingSpeechToText {
   open(): SttStream;
 }
 
+// signal (all three below): barge-in aborts it, and the call must stop at once
+// (rejects), so no more tokens are paid for and no more audio is made.
 export interface TextToSpeech {
   // Returns PCM16 mono 16 kHz, the pipeline's format.
-  synthesize(text: string, lang: Lang): Promise<Int16Array>;
+  synthesize(
+    text: string,
+    lang: Lang,
+    signal?: AbortSignal,
+  ): Promise<Int16Array>;
 }
 
 // Same job, but audio comes out in chunks while TTS is still generating the rest:
@@ -39,6 +45,7 @@ export interface StreamingTextToSpeech {
     text: string,
     lang: Lang,
     onAudio: (pcm: Int16Array) => void,
+    signal?: AbortSignal,
   ): Promise<void>;
 }
 
@@ -72,5 +79,6 @@ export interface LanguageModel {
     messages: ChatMessage[],
     tools: Tool[],
     onText: (piece: string) => void,
+    signal?: AbortSignal,
   ): Promise<LlmReply>;
 }

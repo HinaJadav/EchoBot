@@ -52,14 +52,22 @@ Phase D on the mock (2026-12-10, `test-data/speech-3s.wav`, 2 turns):
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 14  | Barge-in                    | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once | ▶      |
-| 15  | False barge-in guard        | minimum speech time, coughs vs words                           | a cough doesn't interrupt, a word does           | ⬜     |
+| 14  | Barge-in                    | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once | ✅ (mock) |
+| 15  | False barge-in guard        | minimum speech time, coughs vs words                           | a cough doesn't interrupt, a word does           | ✅ (mock) |
+
+Phase E on the mock (2026-12-10, `npm run send-wav -- test-data/speech-3s.wav 8090 --twice`):
+
+- Step 14: caller talks over the reply at 3.61 s → `clear` at 3.89 s; history keeps "You said:" (what played), not the full reply. Turn 3 still answers "Your name is Hina."
+- Step 14 bug found by the run: barge-in only on `speech_start` missed a caller who was already mid-sentence when the bot started (bot talked 3 s over them). Fix: check every chunk (`detector.isSpeaking && state speaking`).
+- Step 15: the fixture's 0.3 s burst over the bot no longer stops it; real speech needs 300 ms voiced (`BARGE_IN_MS`) after it overlaps the bot.
+- Server knows "still playing" from a playback clock (chunks play back to back), not from browser messages. Phase 1 phone: Twilio `mark` events can replace it.
+- Not tried yet: a real mic + speaker (echo of the bot's own voice), real Sarvam streams.
 
 ## Phase F: Measure and go real
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 16  | Latency per step + test caller | timestamps per step, median and p95, `endSilenceMs`         | report printed after 20 mock turns               | ⬜     |
+| 16  | Latency per step + test caller | timestamps per step, median and p95, `endSilenceMs`         | report printed after 20 mock turns               | ▶      |
 | 17  | Real Sarvam keys (ask first) | real errors, real numbers, tuning `END_SILENCE_MS`            | median/p95 from 20+ real turns in 3 languages    | ◐ REST works (see below) |
 
 Step 17 so far (2026-12-10, real Sarvam REST, browser, 3 turns, Phase C code unchanged):

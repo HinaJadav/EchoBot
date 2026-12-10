@@ -10,7 +10,7 @@ const FINAL_TIMEOUT_MS = 15000;
 //   we send:  config → text → flush
 //   we get:   audio (base64), audio, ... then event "final"
 // One socket per sentence: "final" then clearly means "this sentence is done", and
-// barge-in (Phase E) can stop generation by closing it (the API has no cancel message).
+// barge-in stops generation by closing it (the API has no cancel message).
 export class SarvamTtsStream implements StreamingTextToSpeech {
   private readonly baseUrl: string;
   private readonly apiKey: string;
@@ -26,8 +26,13 @@ export class SarvamTtsStream implements StreamingTextToSpeech {
     text: string,
     lang: Lang,
     onAudio: (pcm: Int16Array) => void,
+    signal?: AbortSignal,
   ): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("TTS stream stopped (barge-in)"));
+        return;
+      }
       // model goes in the URL (a "model" inside config is ignored);
       // send_completion_event=true, or the server never says "final".
       const url = `${toWsUrl(this.baseUrl)}/text-to-speech/ws?model=bulbul:v3&send_completion_event=true`;
@@ -45,6 +50,7 @@ export class SarvamTtsStream implements StreamingTextToSpeech {
         }
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         socket.close();
         if (err === null) {
           resolve();
@@ -59,6 +65,10 @@ export class SarvamTtsStream implements StreamingTextToSpeech {
           ),
         FINAL_TIMEOUT_MS,
       );
+      // Barge-in: closing the socket is how we stop Sarvam generating (no cancel
+      // message exists). finish() closes it; the mock stops sending once it's closed.
+      const onAbort = () => finish(new Error("TTS stream stopped (barge-in)"));
+      signal?.addEventListener("abort", onAbort);
 
       socket.on("open", () => {
         socket.send(
@@ -85,6 +95,9 @@ export class SarvamTtsStream implements StreamingTextToSpeech {
         } catch (err) {
           finish(err as Error);
           return;
+        }
+        if (settled) {
+          return; // arrived after barge-in or an error: must not be played
         }
         if (event.kind === "audio") {
           const pcm = joiner.push(event.bytes);

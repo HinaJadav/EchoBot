@@ -187,6 +187,44 @@ describe("adapters against the mock server", () => {
     ]);
   });
 
+  it("barge-in stops the LLM stream mid-reply: rejects, no more pieces", async () => {
+    const llm = new OpenAiCompatibleLlm(`${base}/v1`, MOCK_KEY, "mock-llm");
+    const controller = new AbortController();
+    const pieces: string[] = [];
+    const reply = llm.chat(
+      [{ role: "user", content: "hi" }],
+      [],
+      (p) => {
+        pieces.push(p);
+        if (pieces.length === 2) {
+          controller.abort(); // the caller talks after 2 words
+        }
+      },
+      controller.signal,
+    );
+    await expect(reply).rejects.toThrow(/abort/i);
+    expect(pieces.length).toBe(2); // not the 9 a full reply has
+  });
+
+  it("barge-in stops the TTS stream: rejects, no audio after the abort", async () => {
+    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh");
+    const controller = new AbortController();
+    let chunks = 0;
+    // "Hello" × 10 = 3 s of audio = 30 chunks if it ran to the end.
+    const done = stream.stream(
+      "Hello ".repeat(10),
+      "en-IN",
+      () => {
+        chunks += 1;
+        controller.abort();
+      },
+      controller.signal,
+    );
+    await expect(done).rejects.toThrow("TTS stream stopped (barge-in)");
+    await new Promise((wait) => setTimeout(wait, 100)); // mock would still be sending
+    expect(chunks).toBe(1);
+  });
+
   it("LLM with a wrong key fails before streaming", async () => {
     const llm = new OpenAiCompatibleLlm(`${base}/v1`, "wrong", "mock-llm");
     await expect(

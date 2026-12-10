@@ -25,6 +25,7 @@ export class OpenAiCompatibleLlm implements LanguageModel {
     messages: ChatMessage[],
     tools: Tool[],
     onText: (piece: string) => void,
+    signal?: AbortSignal,
   ): Promise<LlmReply> {
     const body: Record<string, unknown> = {
       model: this.model,
@@ -43,6 +44,8 @@ export class OpenAiCompatibleLlm implements LanguageModel {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
+      // Abort closes the connection: fetch, or the for-await below, rejects at once.
+      signal: signal,
     });
     await checkOk(res, "LLM");
     if (res.body === null) {

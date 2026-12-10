@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { InferenceSession } from "onnxruntime-node";
 import {
   bufferToInt16,
@@ -29,6 +30,12 @@ import { Rechunker } from "../vad/rechunker.js";
 import { SileroVad, VAD_CHUNK, VAD_CHUNK_MS } from "../vad/silero.js";
 import { TurnDetector, type TurnOptions } from "../vad/turn-detector.js";
 import { UtteranceCollector } from "../vad/utterance.js";
+import {
+  BargeInGuard,
+  heardText,
+  PlaybackClock,
+  type SpokenPart,
+} from "./barge-in.js";
 import { ConversationState } from "./state.js";
 
 const RECORDINGS_DIR = "recordings";
@@ -83,6 +90,13 @@ export class CallSession {
   private liveStt: SttStream | null = null;
   // listening / thinking / speaking. Each change is logged and sent to the browser.
   private readonly state: ConversationState;
+  // When the browser will finish playing what we sent: "speaking" lasts until then.
+  private readonly playback = new PlaybackClock();
+  // The running turn's stop button. null between turns.
+  private turnAbort: AbortController | null = null;
+  private interruptedAtMs = 0; // playback time of the last barge-in
+  // Coughs over the bot don't stop it; ~0.5 s of speech does (step 15).
+  private readonly bargeInGuard: BargeInGuard;
 
   constructor(callId: number, deps: SessionDeps) {
     this.callId = callId;
@@ -93,6 +107,7 @@ export class CallSession {
     this.utterance = new UtteranceCollector(
       Math.ceil(preRollMs / VAD_CHUNK_MS),
     );
+    this.bargeInGuard = new BargeInGuard(deps.turnOptions.startThreshold);
     this.state = new ConversationState((from, to) => {
       this.log(`state ${from} → ${to}`);
       this.deps.send({ type: "state", state: to });
@@ -169,7 +184,35 @@ export class CallSession {
       } else if (event === "speech_end") {
         this.endUtterance();
       }
+      // Checked on every chunk, not only at speech_start: the caller may already be
+      // mid-sentence when the bot starts (a reply to their previous sentence).
+      if (this.detector.isSpeaking && this.state.current === "speaking") {
+        if (this.bargeInGuard.update(prob, VAD_CHUNK_MS)) {
+          this.bargeIn();
+        }
+      } else {
+        this.bargeInGuard.reset();
+      }
     }
+  }
+
+  // The caller talks while the bot speaks: stop all three, at once.
+  //   1. LLM + TTS: abort() → fetch / TTS socket close, queued sentences are skipped
+  //   2. playback: "clear" → the browser drops the audio it has queued
+  // History is fixed when the turn ends (keepOnlyHeard), when nothing can still write to it.
+  private bargeIn(): void {
+    if (this.state.current !== "speaking" || this.turnAbort === null) {
+      return; // bot silent: an ordinary turn
+    }
+    const now = performance.now();
+    this.interruptedAtMs = now;
+    this.turnAbort.abort();
+    this.playback.clear(now);
+    this.deps.send({ type: "clear" });
+    this.log(
+      "barge-in: caller spoke over the bot, stopped LLM + TTS + playback",
+    );
+    this.state.moveTo("listening");
   }
 
   private endUtterance(): void {
@@ -241,11 +284,55 @@ export class CallSession {
     streamed: Promise<Transcript | Error> | null,
   ): Promise<void> {
     this.state.moveTo("thinking");
+    const abort = new AbortController();
+    this.turnAbort = abort;
+    const historyStart = this.history.length;
+    const parts: SpokenPart[] = []; // what was spoken, and when it plays
     try {
-      await this.runTurn(turnNumber, samples, streamed);
+      await this.runTurn(turnNumber, samples, streamed, abort.signal, parts);
+      // Audio is sent faster than it plays: stay "speaking" (barge-in possible)
+      // until the browser has played it all.
+      await this.waitForPlayback(abort.signal);
     } finally {
+      this.turnAbort = null;
       this.state.moveTo("listening");
     }
+    if (abort.signal.aborted) {
+      this.keepOnlyHeard(turnNumber, historyStart, parts);
+    }
+  }
+
+  private async waitForPlayback(signal: AbortSignal): Promise<void> {
+    const left = this.playback.endsAtMs - performance.now();
+    if (left <= 0) {
+      return;
+    }
+    // Rejects with AbortError on barge-in: then we stop waiting at once.
+    await sleep(left, undefined, { signal: signal }).catch(() => {});
+  }
+
+  // After a barge-in the history must hold what the caller HEARD, not the full reply:
+  // else the LLM thinks it said "...and bring your reports" when it was cut off.
+  private keepOnlyHeard(
+    turnNumber: number,
+    historyStart: number,
+    parts: SpokenPart[],
+  ): void {
+    if (this.history.length === historyStart) {
+      return; // no user message this turn (STT failed, a sorry line was cut)
+    }
+    // Keep the caller's words; drop the reply and any tool rounds of this turn.
+    this.history.length = historyStart + 1;
+    const heard = heardText(parts, this.interruptedAtMs);
+    if (heard === "") {
+      // Nothing heard: no reply in history. An unanswered user message would
+      // break the next request, so this turn is undone like an LLM error.
+      this.history.length = historyStart;
+    } else {
+      this.history.push({ role: "assistant", content: heard });
+    }
+    this.log(`turn ${turnNumber}: interrupted, caller heard "${heard}"`);
+    this.deps.send({ type: "interrupted", heard: heard });
   }
 
   // One turn. Never throws: a provider error is logged and reported, and the call goes on.
@@ -253,12 +340,14 @@ export class CallSession {
     turnNumber: number,
     samples: Int16Array,
     streamed: Promise<Transcript | Error> | null,
+    signal: AbortSignal,
+    parts: SpokenPart[],
   ): Promise<void> {
     let heard;
     try {
       heard = await this.transcribe(turnNumber, samples, streamed);
     } catch (err) {
-      await this.turnFailed(turnNumber, "stt", err, DEFAULT_LANG);
+      await this.turnFailed(turnNumber, "stt", err, DEFAULT_LANG, signal);
       return;
     }
     const lang = heard.lang ?? DEFAULT_LANG;
@@ -286,33 +375,52 @@ export class CallSession {
       const n = sentenceCount;
       this.log(`turn ${turnNumber}: sentence ${n} ready +${ms()} ms`);
       speech = speech.then(async () => {
-        if (ttsBroken) {
-          return; // TTS already failed this turn: one error is enough
+        if (ttsBroken || signal.aborted) {
+          return; // TTS already failed this turn (one error is enough), or barge-in
         }
         try {
-          await this.speak(turnNumber, String(n), sentence, lang);
+          await this.speak(
+            turnNumber,
+            String(n),
+            sentence,
+            lang,
+            signal,
+            parts,
+          );
           this.log(`turn ${turnNumber}: sentence ${n} sent +${ms()} ms`);
         } catch (err) {
+          if (signal.aborted) {
+            return; // stopped on purpose, not a TTS error
+          }
           // The reply is on screen; we just can't say it. Log and go on.
           ttsBroken = true;
-          await this.turnFailed(turnNumber, "tts", err, lang);
+          await this.turnFailed(turnNumber, "tts", err, lang, signal);
         }
       });
     };
 
     let replyText;
     try {
-      replyText = await askLlm(this.deps.llm, this.history, (piece) => {
-        for (const sentence of splitter.push(piece)) {
-          say(sentence);
-        }
-      });
+      replyText = await askLlm(
+        this.deps.llm,
+        this.history,
+        (piece) => {
+          for (const sentence of splitter.push(piece)) {
+            say(sentence);
+          }
+        },
+        signal,
+      );
     } catch (err) {
+      if (signal.aborted) {
+        await speech; // let the stopped sentence settle; history is fixed after the turn
+        return;
+      }
       // Undo this turn (user message + any half-done tool rounds): an unanswered
       // user message or tool call breaks the next request.
       this.history.length = historyBefore;
       await speech; // sentences already queued finish first, then the sorry
-      await this.turnFailed(turnNumber, "llm", err, lang);
+      await this.turnFailed(turnNumber, "llm", err, lang, signal);
       return;
     }
     this.log(`turn ${turnNumber}: llm done +${ms()} ms "${replyText}"`);
@@ -328,38 +436,49 @@ export class CallSession {
 
   // TTS → browser, chunk by chunk when streaming. Saves reply-<call>-<turn>-<part>.wav:
   // listen to exactly what was sent.
+  // parts: gets this sentence with its play times, so a barge-in knows what was heard.
   private async speak(
     turnNumber: number,
     part: string,
     text: string,
     lang: Lang,
+    signal: AbortSignal,
+    parts: SpokenPart[],
   ) {
     const startedAt = performance.now();
     const sent: Int16Array[] = [];
     const play = (pcm: Int16Array) => {
+      if (signal.aborted) {
+        return; // after "clear": not one more chunk may reach the caller
+      }
+      const at = this.playback.add(pcm.length, performance.now());
       if (sent.length === 0) {
         const ms = Math.round(performance.now() - startedAt);
         this.log(`turn ${turnNumber}: part ${part} first audio after ${ms} ms`);
+        parts.push({ text: text, startMs: at.startMs, endMs: at.endMs });
+      } else {
+        parts[parts.length - 1].endMs = at.endMs;
       }
       this.state.moveTo("speaking");
       this.deps.sendAudio(pcm);
       sent.push(pcm);
     };
     if (this.deps.ttsStream === null) {
-      play(await this.deps.tts.synthesize(text, lang));
+      play(await this.deps.tts.synthesize(text, lang, signal));
     } else {
       try {
-        await this.deps.ttsStream.stream(text, lang, play);
+        await this.deps.ttsStream.stream(text, lang, play, signal);
       } catch (err) {
         // Half a sentence already played: saying it again from the start sounds worse
         // than stopping. Nothing played yet: REST can still say all of it.
-        if (sent.length > 0) {
+        // Barge-in: say nothing more at all.
+        if (sent.length > 0 || signal.aborted) {
           throw err;
         }
         this.log(
           `turn ${turnNumber}: tts stream failed (${errorText(err)}), using REST`,
         );
-        play(await this.deps.tts.synthesize(text, lang));
+        play(await this.deps.tts.synthesize(text, lang, signal));
       }
     }
     const pcm = concatPcm(sent);
@@ -375,6 +494,7 @@ export class CallSession {
     stage: string,
     err: unknown,
     lang: Lang,
+    signal: AbortSignal,
   ): Promise<void> {
     const message = errorText(err);
     this.log(`turn ${turnNumber}: ${stage} error: ${message}`);
@@ -383,8 +503,12 @@ export class CallSession {
       return;
     }
     try {
-      await this.speak(turnNumber, "sorry", SORRY[lang], lang);
+      // Own parts list: a cut-off sorry line is not part of the history.
+      await this.speak(turnNumber, "sorry", SORRY[lang], lang, signal, []);
     } catch (sorryErr) {
+      if (signal.aborted) {
+        return; // the caller talked over the sorry line: fine
+      }
       this.log(
         `turn ${turnNumber}: could not say sorry: ${errorText(sorryErr)}`,
       );

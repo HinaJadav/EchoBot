@@ -19,14 +19,18 @@ export async function askLlm(
   llm: LanguageModel,
   history: ChatMessage[],
   onText: (piece: string) => void,
+  signal?: AbortSignal,
   tools: Tool[] = TOOLS,
 ): Promise<string> {
   for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
-    const reply = await llm.chat(history, tools, onText);
+    const reply = await llm.chat(history, tools, onText, signal);
     if (reply.toolCalls.length === 0) {
       history.push({ role: "assistant", content: reply.text });
       return reply.text;
     }
+    // The caller talked over the bot while the model was choosing a tool: don't act
+    // on a request they may be correcting (in Phase 1 the tool books a slot).
+    signal?.throwIfAborted();
     // The assistant message with tool_calls must come first, then one "tool" message
     // per call id: the API rejects the next request if any call has no answer.
     history.push({
