@@ -12,16 +12,27 @@
     <button id="stop" disabled>Stop</button>
     <p id="frames">frames sent: 0</p>
     <p id="turn">⚪ silence — utterances: 0</p>
+    <p>
+      <small
+        >Use headphones: the bot can't yet ignore its own voice from the speaker
+        (Phase D/E).</small
+      >
+    </p>
+    <div id="chat"></div>
     <script>
       const statusEl = document.getElementById("status");
       const framesEl = document.getElementById("frames");
       const turnEl = document.getElementById("turn");
+      const chatEl = document.getElementById("chat");
+      let player = null; // AudioWorkletNode that plays the bot's voice
       let utterances = 0;
       const startButton = document.getElementById("start");
       const stopButton = document.getElementById("stop");
       // Same host as the page. An https page (Codespaces) may only open wss://, else the browser blocks it.
       const wsProtocol = location.protocol === "https:" ? "wss://" : "ws://";
       const socket = new WebSocket(wsProtocol + location.host);
+      // Binary messages arrive as ArrayBuffer (default is Blob, which needs an extra await).
+      socket.binaryType = "arraybuffer";
       let audioContext = null;
       let micStream = null;
       let framesSent = 0;
@@ -32,7 +43,21 @@
         socket.send(JSON.stringify({ type: "hello", from: "browser" }));
       };
 
+      // One line in the chat: textContent (not innerHTML), so the bot's text can't inject HTML.
+      function addLine(who, text) {
+        const line = document.createElement("p");
+        line.textContent = who + ": " + text;
+        chatEl.append(line);
+      }
+
       socket.onmessage = (event) => {
+        // Binary = bot speech (PCM16 16 kHz). Transfer it to the player worklet.
+        if (event.data instanceof ArrayBuffer) {
+          if (player !== null) {
+            player.port.postMessage(event.data, [event.data]);
+          }
+          return;
+        }
         const msg = JSON.parse(event.data);
         if (msg.type === "hello") {
           statusEl.textContent = "connected as call " + msg.callId;
@@ -41,6 +66,12 @@
         } else if (msg.type === "speech_end") {
           utterances += 1;
           turnEl.textContent = "⚪ silence — utterances: " + utterances;
+        } else if (msg.type === "transcript") {
+          addLine("You", msg.text);
+        } else if (msg.type === "reply") {
+          addLine("Bot", msg.text);
+        } else if (msg.type === "error") {
+          addLine("Error (" + msg.stage + ")", msg.message);
         }
       };
 
@@ -79,6 +110,13 @@
           framesEl.textContent = "frames sent: " + framesSent;
         };
 
+        // Bot voice: player worklet → speaker. 1 output channel (mono).
+        await audioContext.audioWorklet.addModule("/player-processor.js");
+        player = new AudioWorkletNode(audioContext, "player-processor", {
+          outputChannelCount: [1],
+        });
+        player.connect(audioContext.destination);
+
         source.connect(worklet);
         // The worklet outputs silence. Connecting it to the speaker keeps the graph pulling audio.
         worklet.connect(audioContext.destination);
@@ -94,6 +132,7 @@
           track.stop(); // turns off the mic light
         }
         audioContext.close();
+        player = null;
         startButton.disabled = false;
         stopButton.disabled = true;
         statusEl.textContent = "stopped, saved on server";

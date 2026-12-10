@@ -3,6 +3,12 @@ export type Config = {
   port: number;
   endSilenceMs: number; // silence that ends a turn: lower = faster reply, more cut-off sentences
   vadDebug: boolean; // log every 32 ms chunk's speech probability and loudness
+  sarvamBaseUrl: string; // STT + TTS. http://localhost:9999 = mock server
+  sarvamApiKey: string;
+  llmBaseUrl: string; // any OpenAI-compatible API, e.g. https://api.sarvam.ai/v1
+  llmApiKey: string;
+  llmModel: string;
+  ttsSpeaker: string; // must be a voice of the TTS model (bulbul:v3: shubh, ritu, ...)
 };
 
 type Env = Record<string, string | undefined>;
@@ -25,12 +31,28 @@ function readInt(
   return value;
 }
 
+// Reads a text setting that has no safe default (keys, URLs). Throws if missing or empty.
+function readText(env: Env, name: string): string {
+  const text = env[name];
+  if (text === undefined || text.trim() === "") {
+    throw new Error(`Missing ${name} in .env (see .env.example)`);
+  }
+  return text.trim();
+}
+
 // Pure: takes the env as input, so tests can pass any values.
 export function readConfig(env: Env): Config {
   return {
     port: readInt(env, "PORT", 8080, 1, 65535),
     endSilenceMs: readInt(env, "END_SILENCE_MS", 600, 100, 5000),
     vadDebug: env.VAD_DEBUG === "1",
+    // Trailing "/" removed, so we can always add "/speech-to-text" etc.
+    sarvamBaseUrl: readText(env, "SARVAM_BASE_URL").replace(/\/$/, ""),
+    sarvamApiKey: readText(env, "SARVAM_API_KEY"),
+    llmBaseUrl: readText(env, "LLM_BASE_URL").replace(/\/$/, ""),
+    llmApiKey: readText(env, "LLM_API_KEY"),
+    llmModel: readText(env, "LLM_MODEL"),
+    ttsSpeaker: env.TTS_SPEAKER ?? "shubh",
   };
 }
 

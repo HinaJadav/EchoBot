@@ -12,7 +12,8 @@
     "test": "vitest run",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "check": "tsc --noEmit && eslint . && prettier --check . && vitest run"
+    "check": "tsc --noEmit && eslint . && prettier --check . && vitest run",
+    "mock": "tsx scripts/mock-server.ts"
   },
   "dependencies": {
     "onnxruntime-node": "^1.31.1",

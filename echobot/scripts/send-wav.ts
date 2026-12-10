@@ -23,7 +23,17 @@ if (rate !== 16000 || channels !== 1 || bits !== 16) {
 const pcm = wav.subarray(44);
 
 const socket = new WebSocket("ws://localhost:8080");
-socket.on("message", (data) => console.log("server:", data.toString()));
+socket.on("message", (data, isBinary) => {
+  if (isBinary) {
+    // Bot audio (step 9): just show its size, printing bytes as text is garbage.
+    const bytes = (data as Buffer).length;
+    console.log(
+      `server: audio ${bytes} bytes (${(bytes / 32000).toFixed(2)} s)`,
+    );
+  } else {
+    console.log("server:", data.toString());
+  }
+});
 socket.on("error", (err) => {
   console.error("cannot connect, is the server running?", err.message);
   process.exit(1);
@@ -37,5 +47,6 @@ socket.on("open", () => {
   }
   socket.send(JSON.stringify({ type: "stop" }));
   console.log(`sent ${frames} frames (${(frames * 0.02).toFixed(1)} s) + stop`);
-  setTimeout(() => socket.close(), 3000); // give the server time to finish the VAD queue
+  // Give the server time to finish VAD and the turns (STT → LLM → TTS) before closing.
+  setTimeout(() => socket.close(), 5000);
 });

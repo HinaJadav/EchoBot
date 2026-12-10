@@ -25,17 +25,17 @@ Status: ✅ done · ▶ next · ⬜ later
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock              | mock server answers STT / LLM / TTS requests     | ▶      |
-| 6   | STT (REST)                  | sending a WAV, reading the transcript                          | each utterance prints its text                   | ⬜     |
-| 7   | LLM chat with history       | messages array, system prompt, history per call                | bot replies in text, remembers the last turn     | ⬜     |
-| 8   | LLM tool loop               | tool call → validate args → run → send result back             | "what time do you open?" uses `getClinicInfo`    | ⬜     |
-| 9   | TTS (REST) + browser player | audio back over the socket, player worklet                     | I hear the reply in the browser                  | ⬜     |
+| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock              | mock server answers STT / LLM / TTS requests     | ✅     |
+| 6   | STT (REST)                  | sending a WAV, reading the transcript                          | each utterance prints its text                   | ✅     |
+| 7   | LLM chat with history       | messages array, system prompt, history per call                | bot replies in text, remembers the last turn     | ✅     |
+| 8   | LLM tool loop               | tool call → validate args → run → send result back             | "what time do you open?" uses `getClinicInfo`    | ✅     |
+| 9   | TTS (REST) + browser player | audio back over the socket, player worklet                     | I hear the reply in the browser                  | ✅ (mock tone; hear it yourself) |
 
 ## Phase D: Real-time (streaming)
 
 | #   | Step                        | I learn                                                        | Check it works                                   | Status |
 | --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost   | ⬜     |
+| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost   | ▶      |
 | 11  | Streaming LLM + sentence split | SSE, half lines, `choices: []`, speak sentence 1 early      | TTS starts before the LLM finishes               | ⬜     |
 | 12  | Streaming TTS               | audio chunks while TTS is still generating                     | first audio arrives sooner than step 9           | ⬜     |
 | 13  | Streaming STT + REST fallback | open/close per turn, fall back when it fails                 | kill the stream → turn still works via REST      | ⬜     |

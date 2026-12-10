@@ -4,6 +4,9 @@ import path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { loadConfig } from "./config.js";
 import { CallSession } from "./session/call-session.js";
+import { OpenAiCompatibleLlm } from "./providers/openai-llm.js";
+import { SarvamStt } from "./providers/sarvam-stt.js";
+import { SarvamTts } from "./providers/sarvam-tts.js";
 import { loadSileroModel } from "./vad/silero.js";
 import { DEFAULT_TURN_OPTIONS, type TurnOptions } from "./vad/turn-detector.js";
 
@@ -17,6 +20,21 @@ const vadModel = await loadSileroModel(
   path.join(import.meta.dirname, "..", "models", "silero_vad.onnx"),
 );
 console.log(`VAD model loaded, END_SILENCE_MS=${config.endSilenceMs}`);
+// Provider adapters: created once, shared by all calls (they hold settings, no call data).
+const stt = new SarvamStt(config.sarvamBaseUrl, config.sarvamApiKey);
+const llm = new OpenAiCompatibleLlm(
+  config.llmBaseUrl,
+  config.llmApiKey,
+  config.llmModel,
+);
+const tts = new SarvamTts(
+  config.sarvamBaseUrl,
+  config.sarvamApiKey,
+  config.ttsSpeaker,
+);
+console.log(
+  `providers: STT + TTS ${config.sarvamBaseUrl}, LLM ${config.llmBaseUrl} (${config.llmModel})`,
+);
 // ESM has no __dirname; import.meta.dirname is this file's folder (Node 20.11+).
 const PUBLIC_DIR = path.join(import.meta.dirname, "..", "public");
 
@@ -31,6 +49,14 @@ const PUBLIC_FILES = new Map([
   [
     "/pcm-convert.js",
     { file: "pcm-convert.js", type: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/player-processor.js",
+    { file: "player-processor.js", type: "text/javascript; charset=utf-8" },
+  ],
+  [
+    "/pcm-play.js",
+    { file: "pcm-play.js", type: "text/javascript; charset=utf-8" },
   ],
 ]);
 
@@ -64,6 +90,15 @@ wss.on("connection", (socket) => {
     vadModel,
     turnOptions,
     vadDebug: config.vadDebug,
+    stt: stt,
+    llm: llm,
+    tts: tts,
+    sendAudio: (pcm) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        // Send exactly this array's bytes (a view may sit inside a bigger buffer).
+        socket.send(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+      }
+    },
     send: (msg) => {
       // The socket can close while VAD is still working on queued frames.
       if (socket.readyState === WebSocket.OPEN) {
@@ -87,6 +122,20 @@ wss.on("connection", (socket) => {
 
   socket.send(JSON.stringify({ type: "hello", callId: callId }));
 });
+
+// Busy port → one clear line instead of a 20-line stack trace. Needed on both objects:
+// wss re-emits the http server's errors, and an unhandled "error" event crashes Node.
+function onListenError(err: NodeJS.ErrnoException): void {
+  if (err.code === "EADDRINUSE") {
+    console.error(
+      `port ${config.port} is busy: is another "npm start" still running? Stop it (Ctrl+C) or set PORT in .env.`,
+    );
+    process.exit(1);
+  }
+  throw err;
+}
+server.on("error", onListenError);
+wss.on("error", onListenError);
 
 server.listen(config.port, () => {
   console.log(`open http://localhost:${config.port}`);

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EchoBot architecture</title>
-<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection and WAV files. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame or of startup, and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
+<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: microphone, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and the browser player. Click any box to see its file, function, data in and out, and what breaks without it. Step through a trace of one audio frame or of startup, and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -69,17 +69,19 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 </head>
 <body>
 <section class="band">
-  <h1>One socket, one call: how your voice becomes a sentence file</h1>
-  <p class="lede">EchoBot after Phase A (mic → WAV) and Phase B (VAD + end-of-turn). Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
+  <h1>One socket, one call: from your voice to the bot's reply</h1>
+  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn) and Phase C (STT → LLM with tools → TTS → player, against the mock). Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
   <div class="bar">
     <div class="grp" id="phases"><span>Phase</span>
       <button data-ph="all" aria-pressed="true">All</button>
       <button data-ph="A" aria-pressed="false">A · audio in</button>
       <button data-ph="B" aria-pressed="false">B · VAD</button>
+      <button data-ph="C" aria-pressed="false">C · reply</button>
     </div>
     <div class="grp" id="traces"><span>Trace</span>
       <button data-tr="frame" aria-pressed="false">A frame's journey</button>
       <button data-tr="startup" aria-pressed="false">Startup + connect</button>
+      <button data-tr="turn" aria-pressed="false">One turn (C)</button>
       <button id="prev" aria-label="Previous step">◀</button>
       <button id="next" aria-label="Next step">▶</button>
     </div>
@@ -94,7 +96,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 
 <section class="band main" style="padding-top:0">
   <figure style="margin:0">
-    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 840" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files and sending speech events back to the page."></svg></div>
+    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 1250" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet."></svg></div>
     <figcaption class="lede" style="margin-top:8px;font-size:14px">Lanes show where code runs. Every wire is labelled with what travels on it.</figcaption>
   </figure>
   <aside class="panel" id="panel" aria-live="polite"></aside>
@@ -119,7 +121,7 @@ const LANES = [
   { x: 10, w: 220, t: "BROWSER  (page + audio thread)" },
   { x: 240, w: 160, t: "WEBSOCKET" },
   { x: 400, w: 220, t: "SERVER  ·  session" },
-  { x: 690, w: 220, t: "SERVER  ·  VAD (per call)" },
+  { x: 690, w: 220, t: "SERVER  ·  VAD + providers" },
   { x: 980, w: 220, t: "DISK + CONFIG" },
 ];
 
@@ -141,14 +143,14 @@ const NODES = [
     file: "public/index.html", fn: "socket.onmessage", in: "{type:\"speech_start\"} / {type:\"speech_end\"}", out: "status text",
     code: "else if (msg.type === \"speech_end\") { utterances += 1; ... }",
     why: "You see what the server heard, live.", fail: "Without a type switch every message overwrote the call id line." },
-  { id: "http", c: "C1", r: 0, ph: "A", t: "server.ts · HTTP", s: "3 fixed URLs",
-    file: "src/server.ts", fn: "http.createServer", in: "GET /, /mic-processor.js, /pcm-convert.js", out: "file + correct MIME",
+  { id: "http", c: "C1", r: 0, ph: "A", t: "server.ts · HTTP", s: "5 fixed URLs",
+    file: "src/server.ts", fn: "http.createServer", in: "GET /, mic-processor.js, pcm-convert.js, player-processor.js, pcm-play.js", out: "file + correct MIME",
     code: "const entry = PUBLIC_FILES.get(req.url ?? \"\")",
     why: "A fixed list can never serve /../.env.", fail: "JS sent as text/html → addModule refuses the worklet." },
   { id: "conn", c: "C1", r: 1, ph: "A", t: "server.ts · wss", s: "1 socket = 1 CallSession",
     file: "src/server.ts", fn: "wss.on(\"connection\")", in: "WebSocket upgrade", out: "new CallSession(id, deps) + hello",
-    code: "new CallSession(callId, { vadModel, turnOptions, vadDebug, send })",
-    why: "Per-call state lives in the session, deps are passed in.", fail: "Globals → two tabs write into one WAV, one VAD memory." },
+    code: "new CallSession(callId, { vadModel, turnOptions, vadDebug, stt, llm, tts, send, sendAudio })",
+    why: "Per-call state lives in the session, deps are passed in. Adapters are shared: they hold settings, no call data.", fail: "Globals → two tabs write into one WAV, one VAD memory." },
   { id: "onaudio", c: "C1", r: 2, ph: "A", t: "CallSession.onAudio", s: "640 B? · bufferToInt16",
     file: "src/session/call-session.ts", fn: "onAudio(buf)", in: "Buffer, 640 B", out: "Int16Array(320) → frames[] + queue",
     code: "if (buf.length !== FRAME_BYTES) { log(...); return }",
@@ -177,10 +179,10 @@ const NODES = [
     file: "src/vad/turn-detector.ts", fn: "update(prob, 32)", in: "probability", out: "speech_start | speech_end | null",
     code: "if (silenceMs >= endSilenceMs) return \"speech_end\"",
     why: "Two thresholds (hysteresis) + minimum speech = no flicker, coughs ignored.", fail: "One threshold → start/end flicker around 0.5. No reset of speechMs → coughs add up." },
-  { id: "env", c: "D", r: 0, ph: "A", t: ".env → config.ts", s: "PORT · END_SILENCE_MS",
-    file: "src/config.ts", fn: "loadConfig / readConfig", in: ".env (gitignored)", out: "{ port, endSilenceMs, vadDebug }",
-    code: "readInt(env, \"END_SILENCE_MS\", 600, 100, 5000)",
-    why: "The only file that reads process.env; bad values stop startup.", fail: "Typo silently undefined deep in code; keys leaked if .env committed." },
+  { id: "env", c: "D", r: 0, ph: "A", t: ".env → config.ts", s: "PORT · END_SILENCE_MS · keys",
+    file: "src/config.ts", fn: "loadConfig / readConfig", in: ".env (gitignored)", out: "{ port, endSilenceMs, vadDebug, provider URLs + keys, ttsSpeaker }",
+    code: "sarvamApiKey: readText(env, \"SARVAM_API_KEY\")",
+    why: "The only file that reads process.env; bad values or a missing key stop startup with a clear message.", fail: "Typo silently undefined deep in code; keys leaked if .env committed." },
   { id: "model", c: "D", r: 4, ph: "B", t: "silero_vad.onnx", s: "loaded once at startup",
     file: "models/silero_vad.onnx", fn: "loadSileroModel (server.ts top-level await)", in: "2.2 MB file", out: "InferenceSession shared by all calls",
     code: "const vadModel = await loadSileroModel(...)",
@@ -188,11 +190,60 @@ const NODES = [
   { id: "utt", c: "D", r: 5, ph: "B", t: "utt-N-K.wav", s: "one file per sentence",
     file: "recordings/", fn: "endUtterance → writeWav", in: "Int16 sentence", out: "44 B header + PCM16 16 kHz",
     code: "writeWav(`utt-${callId}-${count}.wav`, samples)",
-    why: "Debug habit: listen to exactly what STT will get (Phase C).", fail: "Wrong header rate → wrong speed and pitch." },
+    why: "Debug habit: listen to exactly what STT gets.", fail: "Wrong header rate → wrong speed and pitch." },
   { id: "out", c: "D", r: 7, ph: "A", t: "out-N.wav", s: "the whole call",
     file: "recordings/", fn: "finish → writeWav", in: "all frames[]", out: "WAV of the full call",
     code: "const frames = this.frames; this.frames = []",
     why: "Take frames first so a second finish() can't save twice.", fail: "Missing → nothing to compare utterances against." },
+  // ---------- Phase C: understand and reply ----------
+  { id: "chat", c: "B", r: 8, ph: "C", t: "Chat log", s: "You / Bot / Error lines",
+    file: "public/index.html", fn: "socket.onmessage → addLine", in: "{type:\"transcript\"|\"reply\"|\"error\"}", out: "one <p> per line",
+    code: "line.textContent = who + \": \" + text",
+    why: "See what STT heard and what the bot said, next to any error.", fail: "innerHTML instead of textContent → bot text could inject HTML." },
+  { id: "player", c: "B", r: 10, ph: "C", t: "player-processor.js", s: "PcmPlayer · 16 kHz → 48 kHz",
+    file: "public/player-processor.js + pcm-play.js", fn: "PcmPlayer.fill(out)", in: "ArrayBuffer PCM16 16 kHz (transferred)", out: "Float32 −1..1 at the AudioContext rate",
+    code: "this.step = 16000 / outputRate  // 1/3 at 48 kHz",
+    why: "Linear interpolation between samples; borrows the next chunk's first sample so chunk edges don't click. clear() is ready for barge-in.", fail: "step = 1 → plays 3× too fast (the break-test caught it)." },
+  { id: "speaker", c: "B", r: 11, ph: "C", t: "Speaker", s: "AudioContext destination",
+    file: "public/index.html", fn: "player.connect(audioContext.destination)", in: "Float32, 48 kHz", out: "sound",
+    code: "new AudioWorkletNode(ctx, \"player-processor\", { outputChannelCount: [1] })",
+    why: "Same AudioContext as the mic, so one rate for both directions.", fail: "Without headphones the mic hears the bot (no barge-in / state guard until Phases D–E)." },
+  { id: "runturn", c: "C1", r: 8, ph: "C", t: "CallSession.runTurn", s: "turn queue · STT step",
+    file: "src/session/call-session.ts", fn: "endUtterance → turns.then(runTurn)", in: "utterance Int16 (16 kHz)", out: "transcript JSON, then askLlm",
+    code: "this.turns = this.turns.then(() => this.runTurn(n, samples))",
+    why: "Own queue: a slow API never holds up VAD frames. Chained: two quick sentences are answered in order. Never throws.", fail: "A throwing turn rejects the chain: unhandled rejection, every later turn lost (break-test)." },
+  { id: "ask", c: "C1", r: 9, ph: "C", t: "askLlm", s: "tool loop · max 3 rounds",
+    file: "src/llm/ask.ts", fn: "askLlm(llm, history)", in: "history: system + past turns + new user text", out: "reply text; history grows",
+    code: "for (let round = 1; round <= MAX_TOOL_ROUNDS; round++)",
+    why: "The API is stateless: the history we send is its memory. Every tool_call gets one tool message back.", fail: "Only the last message sent → \"saw 1\", bot forgets the name (break-test). No round limit → loops and bills forever." },
+  { id: "speak", c: "C1", r: 10, ph: "C", t: "speak / turnFailed", s: "TTS → socket · sorry line",
+    file: "src/session/call-session.ts", fn: "speak(), turnFailed()", in: "reply text, or an error", out: "binary PCM16 via sendAudio; error JSON",
+    code: "await this.speak(turnNumber, SORRY[lang], lang)",
+    why: "A provider error must never leave the caller in silence. On LLM error the turn is rolled back: history.length = historyBefore.", fail: "LLM 401 with no fallback → caller hears nothing. With it: error JSON + 2.94 s sorry line (run with LLM_API_KEY=wrong)." },
+  { id: "stt", c: "C2", r: 8, ph: "C", t: "SarvamStt", s: "saaras:v4 · REST · multipart",
+    file: "src/providers/sarvam-stt.ts", fn: "transcribe(pcm)", in: "Int16 utterance", out: "{ text, lang } (lang null if not gu/hi/en)",
+    code: "form.append(\"file\", new Blob([wav], { type: \"audio/wav\" }), \"utt.wav\")",
+    why: "The API wants a file; the WAV header tells it 16 kHz. language_code=unknown: callers switch language.", fail: "Wrong key → \"STT failed: HTTP 403 Invalid API key\" (checkOk reads Sarvam's error.message)." },
+  { id: "llm", c: "C2", r: 9, ph: "C", t: "OpenAiCompatibleLlm", s: "any /chat/completions",
+    file: "src/providers/openai-llm.ts", fn: "chat(messages, tools)", in: "messages + tools JSON", out: "{ text, toolCalls }",
+    code: "const message = body.choices?.[0]?.message",
+    why: "One adapter for Sarvam, OpenAI, Groq…: change provider in .env, not code. Guard: choices can be empty.", fail: "Unguarded empty choices → \"cannot read 'message'\" instead of a clear error." },
+  { id: "tools", c: "C2", r: 10, ph: "C", t: "runToolCall", s: "validate args · never throws",
+    file: "src/llm/tools.ts", fn: "runToolCall(call) + validateClinicArgs", in: "tool_call, arguments = JSON string", out: "{ hours } or { error }",
+    code: "args = JSON.parse(call.function.arguments || \"{}\")",
+    why: "The LLM never touches data: our code checks and runs. Errors go back to the model so it can correct itself.", fail: "Throwing on bad JSON → the whole turn fails. No validation → the model's guess reaches the DB (Phase 1)." },
+  { id: "tts", c: "C2", r: 11, ph: "C", t: "SarvamTts", s: "bulbul:v3 · 16 kHz WAV",
+    file: "src/providers/sarvam-tts.ts", fn: "synthesize(text, lang)", in: "text + language_code + speaker", out: "Int16 16 kHz (base64 WAVs joined)",
+    code: "speech_sample_rate: SAMPLE_RATE  // API default is 22050",
+    why: "Ask for the pipeline's rate, then check the WAV header: a wrong rate throws instead of playing slow.", fail: "Line removed → \"TTS returned 22050 Hz, expected 16000\" (break-test)." },
+  { id: "mock", c: "D", r: 9, ph: "C", t: "mock :9999 / Sarvam", s: "same API shape, no key",
+    file: "src/mock/mock-server.ts", fn: "createMockServer(log)", in: "the 3 HTTP requests", out: "STT: 3 lines in turn · LLM: tool call for \"time\" · TTS: 300 Hz tone",
+    code: "if (req.headers[\"api-subscription-key\"] !== MOCK_KEY) sendError(res, 403, ...)",
+    why: "Build and test every step with no key and no cost. Tests start it on port 0.", fail: "Mock down → \"fetch failed (ECONNREFUSED)\", and no sorry line is possible (TTS is down too)." },
+  { id: "replywav", c: "D", r: 11, ph: "C", t: "reply-N-K.wav", s: "what the bot said",
+    file: "recordings/", fn: "speak → writeWav", in: "Int16 16 kHz", out: "WAV, 16000 Hz header",
+    code: "writeWav(`reply-${callId}-${turnNumber}.wav`, pcm)",
+    why: "Debug habit: if it sounds wrong in the browser, this tells TTS from player.", fail: "No file → can't tell which side broke the sound." },
 ];
 
 // fo / to = shift the start / end point along the box side (px), ly = move the label.
@@ -215,6 +266,20 @@ const EDGES = [
   { id: "e16", f: "env", t: "http", k: "startup", ph: "A", l: "config at startup" },
   { id: "e17", f: "page", t: "finish", k: "startup", ph: "A", l: "stop / close", fo: 22 },
   { id: "e18", f: "finish", t: "out", k: "data", ph: "A", l: "whole call" },
+  { id: "e19", f: "collector", t: "runturn", k: "data", ph: "C", l: "utterance" },
+  { id: "e20", f: "runturn", t: "stt", k: "data", ph: "C", l: "Int16" },
+  { id: "e21", f: "stt", t: "mock", k: "data", ph: "C", l: "WAV form", ly: -14 },
+  { id: "e22", f: "runturn", t: "chat", k: "event", ph: "C", l: "transcript/reply JSON" },
+  { id: "e23", f: "runturn", t: "ask", k: "data", ph: "C", l: "+ user msg" },
+  { id: "e24", f: "ask", t: "llm", k: "data", ph: "C", l: "msgs+tools" },
+  { id: "e25", f: "llm", t: "mock", k: "data", ph: "C", l: "JSON", ly: 6 },
+  { id: "e26", f: "ask", t: "tools", k: "data", ph: "C", l: "tool call" },
+  { id: "e27", f: "ask", t: "speak", k: "data", ph: "C", l: "reply text" },
+  { id: "e28", f: "speak", t: "tts", k: "data", ph: "C", l: "text, lang" },
+  { id: "e29", f: "tts", t: "mock", k: "data", ph: "C", l: "JSON", ly: 30 },
+  { id: "e30", f: "speak", t: "player", k: "data", ph: "C", l: "binary PCM16 16 kHz" },
+  { id: "e31", f: "player", t: "speaker", k: "data", ph: "C", l: "Float32 48 kHz" },
+  { id: "e32", f: "tts", t: "replywav", k: "data", ph: "C", l: "save" },
 ];
 
 const TRACES = {
@@ -239,7 +304,22 @@ const TRACES = {
     { n: ["env", "http"], e: ["e16"], x: "server.listen(port). The browser opens the page." },
     { n: ["http", "page"], e: ["e4"], x: "HTTP serves <b>index.html</b>, then the worklet's two JS files (text/javascript)." },
     { n: ["page", "conn"], e: ["e5"], x: "Page opens <b>wss://</b> (https) or ws:// (localhost). Server answers hello {callId}." },
-    { n: ["conn", "onaudio"], e: ["e6"], x: "<b>new CallSession</b>: own frames, Rechunker, SileroVad state, TurnDetector, pre-roll." },
+    { n: ["conn", "onaudio"], e: ["e6"], x: "<b>new CallSession</b>: own frames, Rechunker, SileroVad state, TurnDetector, pre-roll, <b>history</b>." },
+  ],
+  turn: [
+    { n: ["collector", "runturn"], e: ["e19"], x: "speech_end: the sentence goes on <b>this.turns</b>, a second queue. VAD keeps processing frames meanwhile." },
+    { n: ["runturn", "stt", "mock"], e: ["e20", "e21"], x: "PCM → WAV → <b>multipart POST /speech-to-text</b> (saaras:v4, language unknown) → { transcript, language_code }." },
+    { n: ["runturn", "chat"], e: ["e22"], x: "Empty text (a cough) → skip. Else <b>{type:\"transcript\"}</b> → \"You: What time do you open?\"" },
+    { n: ["runturn", "ask"], e: ["e23"], x: "history.push(user). History is <b>per call</b>: system prompt + every earlier turn." },
+    { n: ["ask", "llm", "mock"], e: ["e24", "e25"], x: "Round 1: messages + tools → /chat/completions → <b>tool_calls: getClinicInfo {\"topic\":\"hours\"}</b>, no text." },
+    { n: ["ask", "tools"], e: ["e26"], x: "Our code parses the <b>JSON string</b>, validates topic, runs it → { hours }. Pushed as a <b>tool</b> message with the same tool_call_id." },
+    { n: ["ask", "llm", "mock"], e: ["e24", "e25"], x: "Round 2: model reads the tool result → \"We are open Monday to Saturday…\". History: user, assistant(tool_calls), tool, assistant." },
+    { n: ["ask", "speak", "runturn", "chat"], e: ["e27", "e22"], x: "{type:\"reply\"} → \"Bot: …\" on the page, then speak()." },
+    { n: ["speak", "tts", "mock"], e: ["e28", "e29"], x: "POST /text-to-speech, bulbul:v3, <b>speech_sample_rate 16000</b> → base64 WAV → header rate checked → Int16." },
+    { n: ["tts", "replywav"], e: ["e32"], x: "Saved as <b>reply-N-K.wav</b> (16000 Hz header) so you can listen to exactly what was sent." },
+    { n: ["speak", "player"], e: ["e30"], x: "One <b>binary</b> WebSocket message. Page sees an ArrayBuffer (binaryType) and transfers it to the worklet." },
+    { n: ["player", "speaker"], e: ["e31"], x: "PcmPlayer blends neighbours: <b>3 output samples per input</b> at 48 kHz. Queue empty → \"drained\"." },
+    { n: ["ask", "speak", "tts"], e: ["e27", "e28"], x: "Failure path: LLM 401 → history rolled back → <b>error JSON + sorry line</b> in the caller's language. Never silence." },
   ],
 };
 
@@ -247,8 +327,13 @@ const FORMATS = [
   ["Mic → worklet", "Float32 −1..1, 48 kHz (or 44.1)", "128 samples / call"],
   ["Worklet → server", "PCM16 mono 16 kHz, little-endian", "320 samples = 640 B = 20 ms"],
   ["Server → Silero", "Float32 (÷32768), 64 context + chunk", "512 samples = 32 ms"],
-  ["Server → browser", "JSON text: hello, speech_start, speech_end", "tiny"],
-  ["Disk", "WAV: 44 B header + PCM16 16 kHz", "32 000 B per second"],
+  ["Server → browser (text)", "JSON: hello, speech_start/end, transcript, reply, error", "tiny"],
+  ["Server → STT", "multipart/form-data, file = WAV PCM16 16 kHz", "32 000 B per second of speech"],
+  ["LLM", "JSON: messages + tools in; choices[0].message out (arguments = JSON string)", "max_tokens 300"],
+  ["TTS → server", "JSON audios[] = base64 WAV, asked for 16 kHz", "+33% for base64"],
+  ["Server → browser (binary)", "PCM16 mono 16 kHz, one message per reply", "32 000 B per second"],
+  ["Player → speaker", "Float32 −1..1 at 48 kHz (linear interpolation)", "128 samples / call"],
+  ["Disk", "WAV: 44 B header + PCM16 16 kHz (utt, reply, out)", "32 000 B per second"],
 ];
 
 const svg = document.getElementById("dia");
@@ -280,7 +365,7 @@ for (const k of ["data", "event", "startup"]) {
 }
 
 for (const L of LANES) {
-  el("rect", { x: L.x, y: 6, width: L.w, height: 826, rx: 10, class: "lanebg" }, svg);
+  el("rect", { x: L.x, y: 6, width: L.w, height: 1236, rx: 10, class: "lanebg" }, svg);
   txt(svg, L.x + 12, 30, "lanehd", L.t);
 }
 
