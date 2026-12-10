@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import type { InferenceSession } from "onnxruntime-node";
 import { setTimeout as sleep } from "node:timers/promises";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { FRAME_BYTES } from "../audio/pcm.js";
 import type {
   LanguageModel,
@@ -552,5 +552,93 @@ describe("CallSession barge-in", () => {
     expect(types.filter((t) => t === "speech_start").length).toBe(2); // VAD heard it
     expect(types).not.toContain("clear"); // but the bot kept talking
     expect(types).not.toContain("interrupted");
+  });
+});
+
+describe("CallSession latency (step 16)", () => {
+  it("logs each step per turn, skips a turn with no audio, prints the table on close", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((text: string) => {
+      lines.push(text);
+    });
+    let n = 0;
+    const stt: SpeechToText = {
+      transcribe: async () => {
+        n += 1;
+        if (n === 1) {
+          throw new Error("STT failed: HTTP 503 overloaded");
+        }
+        await sleep(60); // a slow STT must show up as the stt step
+        return { text: "second works", lang: "en-IN" };
+      },
+    };
+    try {
+      const { session } = await runCallWithSession(stt);
+      session.onClose();
+      await waitUntil(() => lines.some((l) => l.includes("latency over")));
+    } finally {
+      spy.mockRestore();
+    }
+    // Turn 1 only had the sorry line: no transcript, so it is not a real reply time.
+    expect(lines).toContain(
+      "[call 900] turn 1: latency not counted (no audio reached the caller)",
+    );
+    const turn2 = lines.find((l) => l.includes("turn 2: latency endSilence"));
+    expect(turn2).toBeDefined();
+    // 600 ms of silence = 19 VAD chunks of 32 ms.
+    expect(turn2).toContain("endSilence 608");
+    const stt2 = Number(/stt (\d+)/.exec(turn2 ?? "")?.[1]);
+    expect(stt2).toBeGreaterThanOrEqual(60);
+    expect(lines).toContain("[call 900] latency over 1 turns (ms):");
+  });
+});
+
+describe("CallSession barge-in on short words", () => {
+  // Real call: "Stop." over the bot was 192 ms voiced, under the 500 ms VAD rule.
+  async function burstOverBot(burstText: string): Promise<Sent[]> {
+    let n = 0;
+    const stt: SpeechToText = {
+      transcribe: async () => {
+        n += 1;
+        return { text: n === 1 ? "hello" : burstText, lang: "en-IN" };
+      },
+    };
+    const sent: Sent[] = [];
+    const session = new CallSession(904, {
+      vadModel: model,
+      turnOptions: DEFAULT_TURN_OPTIONS,
+      vadDebug: false,
+      stt: stt,
+      sttStream: null,
+      llm: echoLlm,
+      tts: { synthesize: async () => new Int16Array(32000) }, // 2 s: still talking
+      ttsStream: null,
+      send: (msg) => sent.push(msg as Sent),
+      sendAudio: (pcm) => sent.push({ type: "audio", samples: pcm.length }),
+    });
+    const frames = callFrames();
+    for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await waitUntil(() => sent.some((m) => m.state === "speaking"));
+    // The fixture's 0.3 s burst + 1 s of silence, over the bot.
+    for (const frame of frames.slice(UTTERANCE_1_END)) {
+      session.onAudio(frame);
+    }
+    await session.settled();
+    return sent;
+  }
+
+  it("a short real word over the bot stops it", async () => {
+    const sent = await burstOverBot("Stop.");
+    expect(sent.map((m) => m.type)).toContain("clear");
+    // The word is still a turn: the LLM answers it after the stop.
+    const replies = sent.filter((m) => m.type === "reply").map((m) => m.text);
+    expect(replies[replies.length - 1]).toContain("Stop.");
+  });
+
+  it("the same burst with no words (cough) does not stop it", async () => {
+    const sent = await burstOverBot("");
+    expect(sent.map((m) => m.type)).not.toContain("clear");
   });
 });

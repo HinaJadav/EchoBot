@@ -22,6 +22,7 @@ Talk over the bot to stop it (barge-in). Headphones are safest: on a loud speake
 | `npm run mock -- --break-stt-stream`        | same, but the STT WebSocket fails: proves the REST fallback                                  |
 | `npm run send-wav -- <file.wav> [port]`     | test caller: plays a 16 kHz mono WAV in as mic frames (port default 8080)                    |
 | `npm run send-wav -- <file.wav> --realtime` | same, at 20 ms per frame like a real mic; `--twice` plays it again over the reply (barge-in) |
+| `npm run send-wav -- <file.wav> --turns 20` | 20 polite turns in one call; on close the server logs latency median / p95 per step          |
 | `npm test`                                  | runs Vitest tests (`src/**/*.test.ts`)                                                       |
 | `npm run lint`                              | ESLint                                                                                       |
 | `npm run format`                            | Prettier rewrites files                                                                      |
@@ -48,6 +49,7 @@ echobot/
 │  │                  openai-llm), sse.ts + stream-reply.ts (LLM stream), http.ts helpers
 │  ├─ llm/            system prompt, tools (validate + run), askLlm tool loop,
 │  │                  sentences.ts (cut the streamed reply into sentences)
+│  ├─ latency/        TurnTimer (step times of one turn), percentile, median / p95 table
 │  ├─ mock/           mock-server.ts: fake providers, also used by the tests
 │  └─ session/        CallSession: one per WebSocket, all per-call state;
 │                     state.ts: listening / thinking / speaking
@@ -56,6 +58,7 @@ echobot/
 ├─ scripts/mock-server.ts  starts src/mock on port 9999
 ├─ models/silero_vad.onnx
 ├─ test-data/speech-3s.wav  fixture for the Silero tests
+├─ test-data/one-sentence.wav  its first sentence only (0-2.7 s): one turn per play
 ├─ recordings/        out-N.wav (whole call), utt-N-K.wav (each sentence),
 │                     reply-N-K-P.wav (part P of turn K's reply), gitignored
 ├─ .env.example       placeholders, committed

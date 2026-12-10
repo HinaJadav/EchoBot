@@ -7,38 +7,38 @@ Status: ✅ done · ▶ next · ⬜ later
 
 ## Phase A: Audio in (browser → server)
 
-| #   | Step                        | I learn                                                        | Check it works                                  | Status |
-| --- | --------------------------- | -------------------------------------------------------------- | ----------------------------------------------- | ------ |
-| 0   | Page server + WebSocket hello | HTTP vs WebSocket, one socket = one call                     | page says "connected", server logs the hello    | ✅     |
-| 1a  | Server: frames → WAV (tone test) | PCM16, 640-byte frames, odd-offset copy, WAV header, `CallSession` | tone client → `out-N.wav` is 1 s of 440 Hz  | ✅     |
-| 1b  | Browser mic → worklet → socket | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 320-sample frames | `out-N.wav` plays my voice at normal speed      | ✅     |
+| #   | Step                             | I learn                                                            | Check it works                               | Status |
+| --- | -------------------------------- | ------------------------------------------------------------------ | -------------------------------------------- | ------ |
+| 0   | Page server + WebSocket hello    | HTTP vs WebSocket, one socket = one call                           | page says "connected", server logs the hello | ✅     |
+| 1a  | Server: frames → WAV (tone test) | PCM16, 640-byte frames, odd-offset copy, WAV header, `CallSession` | tone client → `out-N.wav` is 1 s of 440 Hz   | ✅     |
+| 1b  | Browser mic → worklet → socket   | AudioWorklet, Float32 48 kHz → Int16 16 kHz, 320-sample frames     | `out-N.wav` plays my voice at normal speed   | ✅     |
 
 ## Phase B: Hearing turns (VAD)
 
-| #   | Step                        | I learn                                                         | Check it works                                    | Status |
-| --- | --------------------------- | --------------------------------------------------------------- | ------------------------------------------------- | ------ |
-| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy       | log shows loud/quiet per 32 ms chunk              | ✅     |
-| 3   | Silero VAD                  | ONNX model loaded once, per-call state, 64 context samples      | log prints speech probability 0..1 while talking  | ✅     |
-| 4   | End-of-turn                 | speech start/end, `END_SILENCE_MS`, pre-roll                    | one `utt-N.wav` per sentence, first word not cut  | ✅     |
+| #   | Step                                      | I learn                                                    | Check it works                                   | Status |
+| --- | ----------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------ | ------ |
+| 2   | Re-chunk 320 → 512 samples + energy meter | why VAD needs other chunk sizes, RMS energy                | log shows loud/quiet per 32 ms chunk             | ✅     |
+| 3   | Silero VAD                                | ONNX model loaded once, per-call state, 64 context samples | log prints speech probability 0..1 while talking | ✅     |
+| 4   | End-of-turn                               | speech start/end, `END_SILENCE_MS`, pre-roll               | one `utt-N.wav` per sentence, first word not cut | ✅     |
 
 ## Phase C: Understand and reply (one turn at a time, mock first)
 
-| #   | Step                        | I learn                                                        | Check it works                                   | Status |
-| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock              | mock server answers STT / LLM / TTS requests     | ✅     |
-| 6   | STT (REST)                  | sending a WAV, reading the transcript                          | each utterance prints its text                   | ✅     |
-| 7   | LLM chat with history       | messages array, system prompt, history per call                | bot replies in text, remembers the last turn     | ✅     |
-| 8   | LLM tool loop               | tool call → validate args → run → send result back             | "what time do you open?" uses `getClinicInfo`    | ✅     |
-| 9   | TTS (REST) + browser player | audio back over the socket, player worklet                     | I hear the reply in the browser                  | ✅ (mock tone; hear it yourself) |
+| #   | Step                         | I learn                                            | Check it works                                | Status                           |
+| --- | ---------------------------- | -------------------------------------------------- | --------------------------------------------- | -------------------------------- |
+| 5   | `providers.ts` + mock server | interfaces, one adapter per provider, why a mock   | mock server answers STT / LLM / TTS requests  | ✅                               |
+| 6   | STT (REST)                   | sending a WAV, reading the transcript              | each utterance prints its text                | ✅                               |
+| 7   | LLM chat with history        | messages array, system prompt, history per call    | bot replies in text, remembers the last turn  | ✅                               |
+| 8   | LLM tool loop                | tool call → validate args → run → send result back | "what time do you open?" uses `getClinicInfo` | ✅                               |
+| 9   | TTS (REST) + browser player  | audio back over the socket, player worklet         | I hear the reply in the browser               | ✅ (mock tone; hear it yourself) |
 
 ## Phase D: Real-time (streaming)
 
-| #   | Step                        | I learn                                                        | Check it works                                   | Status |
-| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost   | ✅     |
-| 11  | Streaming LLM + sentence split | SSE, half lines, `choices: []`, speak sentence 1 early      | TTS starts before the LLM finishes               | ✅ (mock)     |
-| 12  | Streaming TTS               | audio chunks while TTS is still generating                     | first audio arrives sooner than step 9           | ✅ (mock)     |
-| 13  | Streaming STT + REST fallback | open/close per turn, fall back when it fails                 | kill the stream → turn still works via REST      | ✅ (mock)     |
+| #   | Step                              | I learn                                                          | Check it works                              | Status    |
+| --- | --------------------------------- | ---------------------------------------------------------------- | ------------------------------------------- | --------- |
+| 10  | Conversation states + frame queue | listening / thinking / speaking, frames in order (promise queue) | log shows state changes, no frames lost     | ✅        |
+| 11  | Streaming LLM + sentence split    | SSE, half lines, `choices: []`, speak sentence 1 early           | TTS starts before the LLM finishes          | ✅ (mock) |
+| 12  | Streaming TTS                     | audio chunks while TTS is still generating                       | first audio arrives sooner than step 9      | ✅ (mock) |
+| 13  | Streaming STT + REST fallback     | open/close per turn, fall back when it fails                     | kill the stream → turn still works via REST | ✅ (mock) |
 
 Phase D on the mock (2026-12-10, `test-data/speech-3s.wav`, 2 turns):
 
@@ -50,10 +50,10 @@ Phase D on the mock (2026-12-10, `test-data/speech-3s.wav`, 2 turns):
 
 ## Phase E: Barge-in
 
-| #   | Step                        | I learn                                                        | Check it works                                   | Status |
-| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 14  | Barge-in                    | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once | ✅ (mock) |
-| 15  | False barge-in guard        | minimum speech time, coughs vs words                           | a cough doesn't interrupt, a word does           | ✅ (mock) |
+| #   | Step                 | I learn                                                                      | Check it works                         | Status    |
+| --- | -------------------- | ---------------------------------------------------------------------------- | -------------------------------------- | --------- |
+| 14  | Barge-in             | stop all three: `AbortController`, TTS stream, playback `clear`; fix history | talking over the bot stops it at once  | ✅ (mock) |
+| 15  | False barge-in guard | minimum speech time, coughs vs words                                         | a cough doesn't interrupt, a word does | ✅ (mock) |
 
 Phase E on the mock (2026-12-10, `npm run send-wav -- test-data/speech-3s.wav 8090 --twice`):
 
@@ -65,10 +65,29 @@ Phase E on the mock (2026-12-10, `npm run send-wav -- test-data/speech-3s.wav 80
 
 ## Phase F: Measure and go real
 
-| #   | Step                        | I learn                                                        | Check it works                                   | Status |
-| --- | --------------------------- | -------------------------------------------------------------- | ------------------------------------------------ | ------ |
-| 16  | Latency per step + test caller | timestamps per step, median and p95, `endSilenceMs`         | report printed after 20 mock turns               | ▶      |
-| 17  | Real Sarvam keys (ask first) | real errors, real numbers, tuning `END_SILENCE_MS`            | median/p95 from 20+ real turns in 3 languages    | ◐ REST works (see below) |
+| #   | Step                           | I learn                                             | Check it works                                | Status                   |
+| --- | ------------------------------ | --------------------------------------------------- | --------------------------------------------- | ------------------------ |
+| 16  | Latency per step + test caller | timestamps per step, median and p95, `endSilenceMs` | report printed after 20 mock turns            | ✅ (mock)                |
+| 17  | Real Sarvam keys (ask first)   | real errors, real numbers, tuning `END_SILENCE_MS`  | median/p95 from 20+ real turns in 3 languages | ◐ REST works (see below) |
+
+Step 16 on the mock (2026-12-10, `npm run send-wav -- test-data/one-sentence.wav --turns 20`, mock server, `END_SILENCE_MS=600`):
+
+| step (ms)    | median | p95  |
+| ------------ | ------ | ---- |
+| endSilence   | 608    | 608  |
+| stt          | 151    | 154  |
+| llm          | 292    | 724  |
+| tts          | 23     | 24   |
+| voiceToVoice | 1075   | 1505 |
+
+- Steps are back to back from speech_end: stt = until transcript, llm = until first sentence, tts = until its first audio chunk sent. They add up to voice-to-voice.
+- endSilence = 600 rounded up to whole 32 ms VAD chunks (19 × 32 = 608): the biggest step, and the one we choose.
+- llm p95 724 = the "what time do you open?" turns: a `getClinicInfo` tool round = two LLM calls before the first sentence.
+- A turn with no reply audio (STT empty, STT error) is logged as "not counted": proved by a run with a wrong key (all 20 turns 403 → no table rows).
+- Server-side only: excludes network to the browser and the browser's play buffer. Mock numbers are fake delays; real ones come in step 17.
+- Bug found on a real call (2026-12-10): "Okay." / "Stop." said over the bot showed `stt 3496` / `stt 6976` while the log said `stt (stream) +0 ms`. That was the turn queued behind the still-playing reply. Fix: a separate `wait` step (speech_end → turn starts); stt now starts at turn start.
+- Real call, normal turns (Sarvam, en-IN): voice-to-voice 1088-1306 ms = endSilence 608 + stt 15-264 + llm 177-312 + tts 227-266. endSilence is about half.
+- Barge-in gap found on the same call: "Stop." over the bot did not stop it. Silero on `utt-1-6.wav`: 192 ms voiced in total; barge-in needs 200 (speech_start) + 300 (`BARGE_IN_MS`) = 500 ms. Short words were treated like coughs; a long "aaaa" passed. Fix: an utterance said over the bot is transcribed at once (`bargeInOnWords`); real words stop the bot, empty text (cough) doesn't. Short words stop it about endSilence + stt (~0.8 s) after they end. Session tests with the real fixture burst: "Stop." → clear, "" → no clear. Not yet tried with a real mic.
 
 Step 17 so far (2026-12-10, real Sarvam REST, browser, 3 turns, Phase C code unchanged):
 

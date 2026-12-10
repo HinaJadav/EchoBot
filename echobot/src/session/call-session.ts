@@ -25,6 +25,11 @@ import type {
   TextToSpeech,
   Transcript,
 } from "../providers/providers.js";
+import {
+  latencySummary,
+  TurnTimer,
+  type TurnLatency,
+} from "../latency/latency.js";
 import { rms } from "../vad/energy.js";
 import { Rechunker } from "../vad/rechunker.js";
 import { SileroVad, VAD_CHUNK, VAD_CHUNK_MS } from "../vad/silero.js";
@@ -97,6 +102,12 @@ export class CallSession {
   private interruptedAtMs = 0; // playback time of the last barge-in
   // Coughs over the bot don't stop it; ~0.5 s of speech does (step 15).
   private readonly bargeInGuard: BargeInGuard;
+  // This utterance was (partly) said while the bot spoke: its words may barge in.
+  private overlapped = false;
+  // Step 16: the running turn's stopwatch (null between turns), and every finished
+  // turn's step times, for the median / p95 table when the call ends.
+  private turnTimer: TurnTimer | null = null;
+  private readonly latencies: TurnLatency[] = [];
 
   constructor(callId: number, deps: SessionDeps) {
     this.callId = callId;
@@ -155,6 +166,15 @@ export class CallSession {
   onClose(): void {
     this.log("closed");
     void this.finish();
+    void this.reportLatency();
+  }
+
+  // After the last turn ends (it may still be running when the socket closes).
+  private async reportLatency(): Promise<void> {
+    await this.settled();
+    for (const line of latencySummary(this.latencies)) {
+      this.log(line);
+    }
   }
 
   // Frames received vs frames through VAD. Equal once settled() resolves.
@@ -177,6 +197,7 @@ export class CallSession {
       }
       const event = this.detector.update(prob, VAD_CHUNK_MS);
       if (event === "speech_start") {
+        this.overlapped = false;
         this.utterance.start();
         this.openSttStream();
         this.log("speech_start");
@@ -187,6 +208,7 @@ export class CallSession {
       // Checked on every chunk, not only at speech_start: the caller may already be
       // mid-sentence when the bot starts (a reply to their previous sentence).
       if (this.detector.isSpeaking && this.state.current === "speaking") {
+        this.overlapped = true;
         if (this.bargeInGuard.update(prob, VAD_CHUNK_MS)) {
           this.bargeIn();
         }
@@ -216,6 +238,10 @@ export class CallSession {
   }
 
   private endUtterance(): void {
+    // The caller went quiet endSilenceMs ago, rounded up to whole VAD chunks
+    // (600 → 19 chunks × 32 = 608 ms): that wait is part of what they feel.
+    const chunks = Math.ceil(this.deps.turnOptions.endSilenceMs / VAD_CHUNK_MS);
+    const timer = new TurnTimer(performance.now(), chunks * VAD_CHUNK_MS);
     this.deps.send({ type: "speech_end" });
     const samples = this.utterance.end();
     this.utteranceCount += 1;
@@ -233,9 +259,36 @@ export class CallSession {
       streamed = this.liveStt.finish().catch((err: unknown) => err as Error);
       this.liveStt = null;
     }
+    // Said over the bot: "Stop." is ~0.2 s voiced, too short for the 500 ms VAD rule
+    // (real call: utt-1-6.wav, 192 ms). Get its words now, not after the bot finishes;
+    // the turn reuses them (an error here → the turn tries REST once more).
+    if (this.overlapped) {
+      const early = this.transcribe(turnNumber, samples, streamed).catch(
+        (err: unknown) => err as Error,
+      );
+      streamed = early;
+      void this.bargeInOnWords(turnNumber, early);
+    }
+    this.overlapped = false;
     this.turns = this.turns.then(() =>
-      this.runTurnWithState(turnNumber, samples, streamed),
+      this.runTurnWithState(turnNumber, samples, streamed, timer),
     );
+  }
+
+  // Real words over the bot stop it; a cough or noise (STT: empty text) doesn't.
+  private async bargeInOnWords(
+    turnNumber: number,
+    transcript: Promise<Transcript | Error>,
+  ): Promise<void> {
+    const heard = await transcript;
+    if (heard instanceof Error || heard.text === "") {
+      return;
+    }
+    if (this.state.current !== "speaking") {
+      return; // VAD rule already stopped it, or the reply ended on its own
+    }
+    this.log(`turn ${turnNumber}: words over the bot "${heard.text}"`);
+    this.bargeIn();
   }
 
   // speech_start: open a stream and send what we already have (pre-roll included).
@@ -282,8 +335,11 @@ export class CallSession {
     turnNumber: number,
     samples: Int16Array,
     streamed: Promise<Transcript | Error> | null,
+    timer: TurnTimer,
   ): Promise<void> {
     this.state.moveTo("thinking");
+    this.turnTimer = timer;
+    timer.mark("turnStart", performance.now());
     const abort = new AbortController();
     this.turnAbort = abort;
     const historyStart = this.history.length;
@@ -295,11 +351,28 @@ export class CallSession {
       await this.waitForPlayback(abort.signal);
     } finally {
       this.turnAbort = null;
+      this.turnTimer = null;
       this.state.moveTo("listening");
     }
+    this.recordLatency(turnNumber, timer);
     if (abort.signal.aborted) {
       this.keepOnlyHeard(turnNumber, historyStart, parts);
     }
+  }
+
+  // One line per turn now; the median / p95 table when the call ends.
+  private recordLatency(turnNumber: number, timer: TurnTimer): void {
+    const t = timer.result();
+    if (t === null) {
+      this.log(
+        `turn ${turnNumber}: latency not counted (no audio reached the caller)`,
+      );
+      return;
+    }
+    this.latencies.push(t);
+    this.log(
+      `turn ${turnNumber}: latency endSilence ${t.endSilence} + wait ${t.wait} + stt ${t.stt} + llm ${t.llm} + tts ${t.tts} = voice-to-voice ${t.voiceToVoice} ms`,
+    );
   }
 
   private async waitForPlayback(signal: AbortSignal): Promise<void> {
@@ -346,6 +419,7 @@ export class CallSession {
     let heard;
     try {
       heard = await this.transcribe(turnNumber, samples, streamed);
+      this.turnTimer?.mark("transcript", performance.now());
     } catch (err) {
       await this.turnFailed(turnNumber, "stt", err, DEFAULT_LANG, signal);
       return;
@@ -374,6 +448,7 @@ export class CallSession {
       sentenceCount += 1;
       const n = sentenceCount;
       this.log(`turn ${turnNumber}: sentence ${n} ready +${ms()} ms`);
+      this.turnTimer?.mark("firstSentence", performance.now());
       speech = speech.then(async () => {
         if (ttsBroken || signal.aborted) {
           return; // TTS already failed this turn (one error is enough), or barge-in
@@ -459,6 +534,7 @@ export class CallSession {
       } else {
         parts[parts.length - 1].endMs = at.endMs;
       }
+      this.turnTimer?.mark("firstAudio", performance.now());
       this.state.moveTo("speaking");
       this.deps.sendAudio(pcm);
       sent.push(pcm);
