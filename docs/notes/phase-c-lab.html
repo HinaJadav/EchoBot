@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phase C lab</title>
+<meta name="claude:search" content="Step-through lab that follows one real spoken sentence through a voice bot's reply path: speech-to-text, an LLM with conversation history and a tool call, text-to-speech and a browser audio player. Each step shows the exact code lines, the real request and response captured from a run, the growing chat history, a predict-the-answer question and a break-it mode with real failure output. Looks like a debugger beside a sequence diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm debugger session, precise, teacherly; nothing decorative.
+   IDEA: a step debugger paused on one live call: sequence trace left, code + wire + watch right.
+   PICTURE: the sequence diagram of the real turn (5 lifelines, 17 hops, real ms), clickable.
+   COLOUR and TYPE: steel panel, black ink, white cards, alarm red for "you are here" and breaks; Inter Tight + Inter + JetBrains Mono.
+   LAYOUT: title + phase map band, then trace (left) and inspector (right); stacks under 1000px. */
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--ink:light-dark(#0d0f11,#eef1f3);--card:light-dark(#ffffff,#22272b);--mute:light-dark(#4d5761,#9aa6b0);--line:light-dark(#b9c2c9,#3a4249);--soft:light-dark(#eef1f3,#1c2024);--red:#e8251a;--redbg:light-dark(#fde4e2,#3a1614);--ok:light-dark(#0b6b3a,#58d08f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+h1{font:700 clamp(30px,4.2vw,48px)/1.05 "Inter Tight",system-ui,sans-serif;margin:0 0 10px;text-wrap:balance;max-width:24ch}
+h2{font:700 22px/1.2 "Inter Tight",system-ui,sans-serif;margin:0 0 10px}
+h3{font:700 15px/1.3 "Inter Tight",system-ui,sans-serif;margin:0 0 6px;color:var(--mute)}
+.lede{margin:0;max-width:72ch;color:var(--mute)}
+code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+code{font-size:13px;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+button{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 14px;border-radius:8px;border:1.5px solid var(--ink);background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--card)}
+button.brk[aria-pressed=true]{background:var(--red);border-color:var(--red);color:#fff}
+button:focus-visible,.row:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+/* phase map */
+.map{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:18px}
+.ph{background:var(--card);border-radius:10px;padding:12px 14px;border:1.5px solid transparent}
+.ph b{font:700 14px "Inter Tight",sans-serif}
+.ph p{margin:4px 0 0;font-size:14px;color:var(--mute)}
+.ph.now{border-color:var(--red)}
+.ph .flow{font-size:13px;margin-top:6px;color:var(--ink)}
+@media(max-width:700px){.map{grid-template-columns:minmax(0,1fr)}}
+/* main */
+.main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:18px;align-items:start}
+@media(max-width:1000px){.main{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border-radius:12px;padding:16px 18px}
+.trace{position:sticky;top:12px}
+@media(max-width:1000px){.trace{position:static}}
+.scroll{overflow-x:auto}
+svg.seq{display:block;width:100%;min-width:540px;height:auto;font-family:Inter,system-ui,sans-serif}
+.lifehd{font:700 12px "Inter Tight",sans-serif;fill:var(--ink)}
+.lifesub{font-size:10px;fill:var(--mute)}
+.life{stroke:var(--line);stroke-width:1.5;stroke-dasharray:3 4}
+.row{cursor:pointer}
+.row .hit{fill:transparent}
+.row:hover .hit{fill:var(--soft)}
+.row.sel .hit{fill:var(--redbg)}
+.row line,.row path{stroke:var(--ink);stroke-width:1.5;fill:none}
+.row .ah{fill:var(--ink)}
+.row.sel line,.row.sel path{stroke:var(--red);stroke-width:2.5}
+.row.sel .ah{fill:var(--red)}
+.row text.l{font-size:11px;fill:var(--ink)}
+.row text.ms{font:600 10px "JetBrains Mono",monospace;fill:var(--mute)}
+.row text.n{font:700 10px Inter,sans-serif;fill:var(--mute)}
+.row.dead{opacity:.22}
+.row.boom line,.row.boom path{stroke:var(--red);stroke-dasharray:5 4}
+.row.boom text.l{fill:var(--red);font-weight:600}
+.nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.nav .pos{font:600 14px "JetBrains Mono",monospace;color:var(--mute)}
+.breaks{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.breaks button{font-size:14px;min-height:40px}
+/* inspector */
+.insp{display:grid;gap:14px}
+.head .where{font:600 13px "JetBrains Mono",monospace;color:var(--mute);overflow-wrap:anywhere}
+.head h2{margin:4px 0 6px}
+.analogy{margin:0;font-size:15px;border-left:3px solid var(--ink);padding-left:10px}
+pre{margin:0;background:var(--soft);border-radius:8px;padding:10px 0;font-size:12.5px;line-height:1.55;overflow-x:auto}
+pre .ln{display:block;padding:0 12px;white-space:pre}
+pre .ln i{font-style:normal;color:var(--mute);display:inline-block;width:3.2em;user-select:none}
+pre .ln.hl{background:var(--redbg);box-shadow:inset 3px 0 var(--red)}
+pre.data{padding:10px 12px;white-space:pre}
+.hist{display:grid;gap:4px;font-size:13px}
+.msg{display:grid;grid-template-columns:5.6em minmax(0,1fr);gap:8px;padding:5px 8px;border-radius:6px;background:var(--soft)}
+.msg .r{font:600 12px "JetBrains Mono",monospace}
+.msg .c{overflow-wrap:anywhere}
+.msg.new{background:var(--redbg);box-shadow:inset 3px 0 var(--red)}
+.msg.gone{opacity:.35;text-decoration:line-through}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:600px){.two{grid-template-columns:minmax(0,1fr)}}
+.box{background:var(--soft);border-radius:8px;padding:10px 12px;font-size:15px}
+.box.bad{background:var(--redbg)}
+.predict{border:1.5px dashed var(--ink);border-radius:10px;padding:12px 14px}
+.predict p{margin:0 0 8px}
+.predict .ans{display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.predict.open .ans{display:block}
+.breakout{border:2px solid var(--red);border-radius:10px;padding:12px 14px;background:var(--redbg)}
+.breakout pre{background:var(--card)}
+.check{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.check li{background:var(--card);border-radius:8px;padding:10px 12px;display:grid;grid-template-columns:28px minmax(0,1fr);gap:8px;align-items:start}
+.check input{width:20px;height:20px;margin-top:3px}
+.small{font-size:13px;color:var(--mute)}
+@media(prefers-reduced-motion:no-preference){.row.sel line,.row.sel path{stroke-dasharray:8 5;animation:flow .9s linear infinite}}
+@keyframes flow{to{stroke-dashoffset:-13}}
+</style>
+</head>
+<body>
+
+<section class="band">
+  <h1>Follow one sentence through Phase C</h1>
+  <p class="lede">A real run: the caller says <b>"What time do you open?"</b> (turn 2 of <code>speech-3s.wav</code>, against the mock). Every payload, size and millisecond below was captured from that run. Click a hop, or use ◀ ▶. Try to answer each <b>Predict</b> before you open it.</p>
+  <div class="map" aria-label="Where Phase C sits">
+    <div class="ph"><b>Phase A · audio in</b><p>Gives Phase C its raw material.</p><div class="flow mono">mic 48 kHz → worklet → 640 B frames → CallSession.onAudio</div></div>
+    <div class="ph"><b>Phase B · hearing turns</b><p>Decides <i>when</i> a sentence is complete.</p><div class="flow mono">320→512 → Silero prob → TurnDetector → utterance Int16Array</div></div>
+    <div class="ph now"><b>Phase C · understand + reply</b><p>Turns that Int16Array into a spoken answer.</p><div class="flow mono">STT → history + LLM ⇄ tool → TTS → player</div></div>
+  </div>
+</section>
+
+<section class="band main" style="padding-top:0">
+  <div class="panel trace">
+    <h3>The real turn, hop by hop (ms since the call started)</h3>
+    <div class="scroll"><svg class="seq" id="seq" role="group" aria-label="Sequence diagram of one turn between browser, CallSession, askLlm and tools, provider adapters, and the mock server"></svg></div>
+    <div class="nav">
+      <button id="prev" aria-label="Previous hop">◀</button>
+      <button id="next" aria-label="Next hop">▶</button>
+      <span class="pos" id="pos"></span>
+    </div>
+    <h3 style="margin-top:14px">Break it (real outputs from break-tests and runs)</h3>
+    <div class="breaks" id="breaks"></div>
+  </div>
+
+  <div class="insp" id="insp" aria-live="polite"></div>
+</section>
+
+<section class="band" style="padding-top:0">
+  <h2>Can you say these out loud? (interview check)</h2>
+  <p class="lede" style="margin-bottom:12px">Tick one only when you can explain it without looking. Ticks stay in this browser.</p>
+  <ul class="check" id="check"></ul>
+</section>
+
+<!-- Real code, copied from echobot/ with its real line numbers (data-start). -->
+<script type="text/plain" id="c-end" data-file="src/session/call-session.ts" data-start="138">  private endUtterance(): void {
+    this.deps.send({ type: "speech_end" });
+    const samples = this.utterance.end();
+    this.utteranceCount += 1;
+    this.log(`speech_end (${(samples.length / SAMPLE_RATE).toFixed(2)} s)`);
+    void this.writeWav(
+      `utt-${this.callId}-${this.utteranceCount}.wav`,
+      samples,
+    );
+    const turnNumber = this.utteranceCount;
+    this.turns = this.turns.then(() => this.runTurn(turnNumber, samples));
+  }</script>
+<script type="text/plain" id="c-stt" data-file="src/providers/sarvam-stt.ts" data-start="16">  async transcribe(pcm: Int16Array): Promise<Transcript> {
+    // The API wants a file, so wrap the raw PCM in a WAV header (it tells them 16 kHz).
+    const wav = new Uint8Array(encodeWav(pcm, SAMPLE_RATE));
+    const form = new FormData();
+    form.append("file", new Blob([wav], { type: "audio/wav" }), "utt.wav");
+    form.append("model", "saaras:v4");
+    form.append("language_code", "unknown"); // auto-detect: caller may switch language
+
+    const res = await fetch(`${this.baseUrl}/speech-to-text`, {
+      method: "POST",
+      // No Content-Type here: fetch sets "multipart/form-data; boundary=..." itself.
+      headers: { "api-subscription-key": this.apiKey },
+      body: form,
+    });
+    await checkOk(res, "STT");
+    return parseSttResponse(await res.json());
+  }</script>
+<script type="text/plain" id="c-sttparse" data-file="src/providers/sarvam-stt.ts" data-start="36">export function parseSttResponse(json: unknown): Transcript {
+  const body = json as { transcript?: unknown; language_code?: unknown };
+  if (typeof body.transcript !== "string") {
+    throw new Error("STT response has no transcript");
+  }
+  return { text: body.transcript.trim(), lang: toLang(body.language_code) };
+}</script>
+<script type="text/plain" id="c-turn" data-file="src/session/call-session.ts" data-start="156">    let heard;
+    try {
+      heard = await this.deps.stt.transcribe(samples);
+    } catch (err) {
+      await this.turnFailed(turnNumber, "stt", err, DEFAULT_LANG);
+      return;
+    }
+    const lang = heard.lang ?? DEFAULT_LANG;
+    if (heard.text === "") {
+      // A cough or noise that VAD let through: nothing to answer.
+      this.log(`turn ${turnNumber}: STT heard nothing, skipped`);
+      return;
+    }
+    this.log(`turn ${turnNumber}: heard "${heard.text}" (${heard.lang})`);
+    this.deps.send({ type: "transcript", text: heard.text, lang: heard.lang });
+
+    const historyBefore = this.history.length;
+    this.history.push({ role: "user", content: heard.text });
+    let replyText;
+    try {
+      replyText = await askLlm(this.deps.llm, this.history);
+    } catch (err) {
+      // Undo this turn (user message + any half-done tool rounds): an unanswered
+      // user message or tool call breaks the next request.
+      this.history.length = historyBefore;
+      await this.turnFailed(turnNumber, "llm", err, lang);
+      return;
+    }
+    this.log(`turn ${turnNumber}: reply "${replyText}"`);
+    this.deps.send({ type: "reply", text: replyText });
+    if (replyText === "") {
+      return; // nothing to say (TTS rejects empty text)
+    }
+    try {
+      await this.speak(turnNumber, replyText, lang);
+    } catch (err) {
+      // The reply is already on screen; we just can't say it. Log and go on.
+      await this.turnFailed(turnNumber, "tts", err, lang);
+    }</script>
+<script type="text/plain" id="c-llm" data-file="src/providers/openai-llm.ts" data-start="24">    const body: Record<string, unknown> = {
+      model: this.model,
+      messages: messages,
+      max_tokens: 300, // a spoken reply is short; caps cost and time
+    };
+    if (tools.length > 0) {
+      body.tools = tools;
+      body.tool_choice = "auto"; // the model decides: answer, or ask for a tool
+    }
+    const res = await fetch(`${this.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    await checkOk(res, "LLM");
+    return parseChatResponse(await res.json());</script>
+<script type="text/plain" id="c-ask" data-file="src/llm/ask.ts" data-start="16">export async function askLlm(
+  llm: LanguageModel,
+  history: ChatMessage[],
+  tools: Tool[] = TOOLS,
+): Promise<string> {
+  for (let round = 1; round <= MAX_TOOL_ROUNDS; round++) {
+    const reply = await llm.chat(history, tools);
+    if (reply.toolCalls.length === 0) {
+      history.push({ role: "assistant", content: reply.text });
+      return reply.text;
+    }
+    // The assistant message with tool_calls must come first, then one "tool" message
+    // per call id: the API rejects the next request if any call has no answer.
+    history.push({
+      role: "assistant",
+      content: reply.text || null,
+      tool_calls: reply.toolCalls,
+    });
+    for (const call of reply.toolCalls) {
+      const result = await runToolCall(call);
+      history.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: JSON.stringify(result),
+      });
+    }
+  }
+  throw new Error(`LLM still asking for tools after ${MAX_TOOL_ROUNDS} rounds`);
+}</script>
+<script type="text/plain" id="c-tool" data-file="src/llm/tools.ts" data-start="46">export async function runToolCall(call: ToolCall): Promise<object> {
+  let args: unknown;
+  try {
+    // arguments is a JSON *string*, and models sometimes send "" for "no arguments".
+    args = JSON.parse(call.function.arguments || "{}");
+  } catch {
+    return { error: "arguments are not valid JSON" };
+  }
+  if (call.function.name === "getClinicInfo") {
+    const topic = validateClinicArgs(args);
+    if (!TOPICS.includes(topic as Topic)) {
+      return { error: topic };
+    }
+    return { [topic]: CLINIC[topic as Topic] };
+  }
+  return { error: `unknown tool ${call.function.name}` };
+}</script>
+<script type="text/plain" id="c-tts" data-file="src/providers/sarvam-tts.ts" data-start="19">    const res = await fetch(`${this.baseUrl}/text-to-speech`, {
+      method: "POST",
+      headers: {
+        "api-subscription-key": this.apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        text: text,
+        language_code: lang,
+        model: "bulbul:v3",
+        speaker: this.speaker,
+        // Ask for our pipeline's rate. The default is 22050: played as 16 kHz it sounds slow and deep.
+        speech_sample_rate: SAMPLE_RATE,
+        output_audio_codec: "wav", // WAV header lets us check the rate we really got
+      }),
+    });</script>
+<script type="text/plain" id="c-ttsparse" data-file="src/providers/sarvam-tts.ts" data-start="41">export function parseTtsResponse(json: unknown): Int16Array {
+  const body = json as { audios?: unknown };
+  if (!Array.isArray(body.audios) || body.audios.length === 0) {
+    throw new Error("TTS response has no audios");
+  }
+  const parts: Int16Array[] = [];
+  let total = 0;
+  for (const b64 of body.audios) {
+    const wav = decodeWav(Buffer.from(String(b64), "base64"));
+    // Fail loudly: a wrong rate would play at the wrong speed, silently.
+    if (wav.sampleRate !== SAMPLE_RATE) {
+      throw new Error(
+        `TTS returned ${wav.sampleRate} Hz, expected ${SAMPLE_RATE}`,
+      );
+    }
+    parts.push(wav.samples);</script>
+<script type="text/plain" id="c-speak" data-file="src/session/call-session.ts + src/server.ts" data-start="198">  private async speak(turnNumber: number, text: string, lang: Lang) {
+    const pcm = await this.deps.tts.synthesize(text, lang);
+    this.deps.sendAudio(pcm);
+    this.log(
+      `turn ${turnNumber}: spoke ${(pcm.length / SAMPLE_RATE).toFixed(2)} s`,
+    );
+    void this.writeWav(`reply-${this.callId}-${turnNumber}.wav`, pcm);
+  }
+// ---- src/server.ts lines 96-101: what sendAudio is ----
+    sendAudio: (pcm) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        // Send exactly this array's bytes (a view may sit inside a bigger buffer).
+        socket.send(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+      }
+    },</script>
+<script type="text/plain" id="c-page" data-file="public/index.html" data-start="53">      socket.onmessage = (event) => {
+        // Binary = bot speech (PCM16 16 kHz). Transfer it to the player worklet.
+        if (event.data instanceof ArrayBuffer) {
+          if (player !== null) {
+            player.port.postMessage(event.data, [event.data]);
+          }
+          return;
+        }</script>
+<script type="text/plain" id="c-play" data-file="public/pcm-play.js" data-start="30">  fill(out) {
+    for (let i = 0; i < out.length; i++) {
+      const cur = this.queue[0];
+      if (cur === undefined) {
+        out[i] = 0;
+        continue;
+      }
+      const i0 = Math.floor(this.pos);
+      const frac = this.pos - i0;
+      // The next sample may be the first one of the next chunk: no click at chunk edges.
+      let next = cur[i0];
+      if (i0 + 1 < cur.length) {
+        next = cur[i0 + 1];
+      } else if (this.queue.length > 1) {
+        next = this.queue[1][0];
+      }
+      out[i] = (cur[i0] * (1 - frac) + next * frac) / 32768;
+      this.pos += this.step;
+      if (this.pos >= cur.length) {
+        this.pos -= cur.length;
+        this.queue.shift();</script>
+
+<script>
+{
+// Lifelines (columns of the sequence diagram).
+const COLS = [
+  { id: "browser", t: "Browser", s: "index.html · worklets" },
+  { id: "session", t: "CallSession", s: "call-session.ts" },
+  { id: "loop", t: "askLlm + tools", s: "src/llm/" },
+  { id: "adapter", t: "Adapters", s: "src/providers/" },
+  { id: "mock", t: "Mock :9999", s: "or Sarvam" },
+];
+
+// The whole history at the end of turn 2 (captured). Each step says how many of these exist.
+const HISTORY = [
+  { r: "system", c: "You are the phone receptionist for Shree Clinic. Reply in the caller's language… Use the getClinicInfo tool…" },
+  { r: "user", c: "Hello, my name is Hina." },
+  { r: "assistant", c: "You said: Hello, my name is Hina." },
+  { r: "user", c: "What time do you open?" },
+  { r: "assistant", c: "content: null, tool_calls: [{ id: \"call_1\", function: { name: \"getClinicInfo\", arguments: \"{\\\"topic\\\":\\\"hours\\\"}\" } }]" },
+  { r: "tool", c: "tool_call_id: \"call_1\", content: \"{\\\"hours\\\":\\\"Monday to Saturday, 10 am to 1 pm and 5 pm to 8 pm\\\"}\"" },
+  { r: "assistant", c: "We are open Monday to Saturday, 10 am to 1 pm and 5 pm to 8 pm." },
+];
+
+// One entry per hop. f/t = from/to lifeline. code = snippet id, hl = lines to highlight.
+// hist = how many HISTORY messages exist after this hop, fresh = how many of them are new.
+const STEPS = [
+  { ms: "310", f: "session", t: "session", l: "speech_end → 16,896 samples",
+    title: "Phase B hands over one sentence", where: "call-session.ts · endUtterance()",
+    analogy: "The caller stopped talking. The receptionist now holds a tape of exactly one sentence.",
+    code: "c-end", hl: [140], hist: 3, fresh: 0,
+    data: "samples: Int16Array(16896)   // 1.06 s × 16 000\n// this is utt-1-2.wav: the same bytes Phase B already saves",
+    why: "Phase C starts from one finished sentence, not from frames. That's the contract between B and C.",
+    without: "Send frames instead → STT sees fragments; you'd pay per 20 ms and get half words.",
+    q: "Where did these 16,896 samples come from, frame by frame?",
+    a: "Exactly 33 Silero chunks of 512 samples (33 × 512 = 16,896). Phase A: the worklet sent 320-sample frames (640 B). Phase B: the Rechunker regrouped them to 512, Silero scored each, TurnDetector said end after 600 ms below 0.35, and UtteranceCollector joined the chunks, pre-roll included." },
+  { ms: "310", f: "session", t: "session", l: "turns.then(runTurn)",
+    title: "A second queue, just for turns", where: "call-session.ts:148",
+    analogy: "The receptionist keeps listening with one ear while answering the previous question.",
+    code: "c-end", hl: [148], hist: 3, fresh: 0,
+    data: "// captured timeline (ms):\n176  turn 1: STT request sent\n269  turn 1: LLM request sent\n301  turn 1: TTS answered\n304  VAD: speech_start of sentence 2   ← frames kept flowing meanwhile\n310  VAD: speech_end   → turn 2 queued here",
+    why: "Frames go through this.queue (VAD). Turns go through this.turns. Network waits never block VAD, and turns still run in the order spoken.",
+    without: "Run turns on the VAD queue → VAD stalls while STT/LLM/TTS wait on the network. Run them unchained → turn 2's reply could arrive before turn 1's.",
+    q: "runTurn never throws (it catches everything). What breaks if it did throw once?",
+    a: "The promise in this.turns becomes rejected, so every later .then(runTurn) is skipped: all later turns are lost, plus an unhandled rejection. The break-test showed exactly that." },
+  { ms: "311", f: "adapter", t: "mock", l: "POST /speech-to-text · 33,836 B",
+    title: "STT: the sentence becomes a file upload", where: "sarvam-stt.ts · transcribe()",
+    analogy: "The tape goes to a typist in a labelled envelope: what's inside, which typist, which language.",
+    code: "c-stt", hl: [18, 20, 21, 22, 27], hist: 3, fresh: 0,
+    data: "headers: { \"api-subscription-key\": \"mock-key\" }\nmultipart body:\n  file:          <Blob audio/wav 33836 bytes, name utt.wav>\n  model:         \"saaras:v4\"\n  language_code: \"unknown\"",
+    why: "The API wants a file, so encodeWav (Phase A code) adds a 44-byte header saying 16 kHz mono. \"unknown\" = auto-detect, since callers switch Gujarati / Hindi / English.",
+    without: "Send raw PCM with no header → the API can't know the rate. Set Content-Type: multipart/form-data yourself → no boundary, so the body can't be parsed. Tried against the mock: 400 file is required.",
+    q: "Why is the file 33,836 bytes?",
+    a: "16,896 samples × 2 bytes = 33,792 bytes of PCM, plus the 44-byte WAV header = 33,836." },
+  { ms: "322", f: "mock", t: "adapter", l: "200 { transcript, lang }",
+    title: "STT answers; the adapter cleans it up", where: "sarvam-stt.ts · parseSttResponse()",
+    analogy: "The typist hands back one line of text, plus the language it heard.",
+    code: "c-sttparse", hl: [38, 41], hist: 3, fresh: 0,
+    data: "{\n  \"request_id\": \"mock-2\",\n  \"transcript\": \"What time do you open?\",\n  \"language_code\": \"en-IN\"\n}\n\n→ returns { text: \"What time do you open?\", lang: \"en-IN\" }",
+    why: "A pure function, so a test checks it with no HTTP. toLang() keeps only gu/hi/en; any other language becomes null.",
+    without: "Read json.transcript unchecked → a changed API gives `undefined` deep in the LLM step, far from the real cause.",
+    q: "STT says language_code \"ta-IN\" (Tamil). What lang does the session use for the reply voice?",
+    a: "toLang gives null, so runTurn uses DEFAULT_LANG = \"en-IN\" (line 163: heard.lang ?? DEFAULT_LANG)." },
+  { ms: "322", f: "session", t: "browser", l: "{type:\"transcript\"}",
+    title: "The page shows what was heard", where: "call-session.ts · runTurn() lines 163–170",
+    analogy: "The receptionist repeats the question on a notepad you can see.",
+    code: "c-turn", hl: [163, 164, 170], hist: 3, fresh: 0,
+    data: "{\"type\":\"transcript\",\"text\":\"What time do you open?\",\"lang\":\"en-IN\"}\n\npage: \"You: What time do you open?\"",
+    why: "Seeing the transcript tells you right away whether a bad reply came from STT (misheard) or from the LLM (misunderstood).",
+    without: "Empty text not skipped → a cough becomes an LLM call and a reply to nothing.",
+    q: "Same socket, two kinds of message. How does the page know this one isn't audio?",
+    a: "It's a text frame (JSON string). Bot audio is sent as a binary frame, and the page checks `event.data instanceof ArrayBuffer` first." },
+  { ms: "322", f: "session", t: "loop", l: "history.push(user) → askLlm",
+    title: "Memory: the user line joins this call's history", where: "call-session.ts:172–176",
+    analogy: "The receptionist adds the new question to the call's notes before thinking about it.",
+    code: "c-turn", hl: [172, 173, 176], hist: 4, fresh: 1,
+    data: "historyBefore = 3\nhistory.length = 4   // watch panel below →",
+    why: "The LLM API is stateless. The history we send IS its memory. It lives in this CallSession, so two callers never share it.",
+    without: "Global history → caller B hears caller A's name. No historyBefore → an LLM error leaves an unanswered user line that breaks the next turn.",
+    q: "How many messages does the LLM receive on this request, and which roles?",
+    a: "4: system, user (\"Hello, my name is Hina.\"), assistant (turn 1's reply), user (\"What time do you open?\")." },
+  { ms: "322", f: "adapter", t: "mock", l: "POST /chat · 4 msgs + tool",
+    title: "LLM round 1: messages plus the tool menu", where: "openai-llm.ts · chat()",
+    analogy: "The receptionist asks the senior colleague, showing all the notes plus a list of registers she may look up.",
+    code: "c-llm", hl: [26, 30, 31, 36], hist: 4, fresh: 0,
+    data: "{\n  \"model\": \"mock-llm\",\n  \"messages\": [ …the 4 messages in the watch panel… ],\n  \"max_tokens\": 300,\n  \"tools\": [{\n    \"type\": \"function\",\n    \"function\": {\n      \"name\": \"getClinicInfo\",\n      \"description\": \"Get the clinic's opening hours, address or doctors. Use for any question about these.\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"properties\": { \"topic\": { \"type\": \"string\", \"enum\": [\"hours\", \"address\", \"doctors\"] } },\n        \"required\": [\"topic\"]\n      }\n    }\n  }],\n  \"tool_choice\": \"auto\"\n}",
+    why: "OpenAI format, so one adapter works for Sarvam, OpenAI, Groq…: change LLM_BASE_URL and LLM_MODEL in .env, not code. tool_choice \"auto\": the model decides whether it needs the tool.",
+    without: "No tools in the request → the model can only guess the hours (and the prompt says never invent).",
+    q: "Does the LLM run getClinicInfo itself?",
+    a: "No. It only sees the name, description and JSON Schema. It can only ask; our code runs it." },
+  { ms: "333", f: "mock", t: "adapter", l: "tool_calls: getClinicInfo",
+    title: "The model asks for a tool instead of answering", where: "ask.ts:21–33",
+    analogy: "The colleague says: \"Don't guess. Check the register, page 'hours'.\"",
+    code: "c-ask", hl: [22, 23, 29, 32], hist: 5, fresh: 1,
+    data: "\"message\": {\n  \"role\": \"assistant\",\n  \"content\": null,\n  \"tool_calls\": [{\n    \"id\": \"call_1\",\n    \"type\": \"function\",\n    \"function\": {\n      \"name\": \"getClinicInfo\",\n      \"arguments\": \"{\\\"topic\\\":\\\"hours\\\"}\"\n    }\n  }]\n},\n\"finish_reason\": \"tool_calls\"",
+    why: "toolCalls isn't empty, so the loop doesn't return. It first stores the assistant message with tool_calls in history: the API needs it before the tool's answer.",
+    without: "Skip storing it → the next request has a tool answer with no matching question, and a real API rejects it.",
+    q: "What JavaScript type is function.arguments here?",
+    a: "A string: \"{\\\"topic\\\":\\\"hours\\\"}\". It's JSON inside a string, so it must be JSON.parse'd (inside try), and when streaming it arrives in pieces." },
+  { ms: "333", f: "loop", t: "loop", l: "runToolCall → { hours }",
+    title: "Our code checks and runs the tool", where: "tools.ts · runToolCall() + ask.ts:34–40",
+    analogy: "The receptionist checks the request makes sense, opens the register, copies one line.",
+    code: "c-tool", hl: [50, 55, 56, 59], hist: 6, fresh: 1,
+    data: "JSON.parse(\"{\\\"topic\\\":\\\"hours\\\"}\")  → { topic: \"hours\" }\nvalidateClinicArgs → \"hours\"\nresult → { hours: \"Monday to Saturday, 10 am to 1 pm and 5 pm to 8 pm\" }\n\nhistory.push({ role: \"tool\", tool_call_id: \"call_1\", content: JSON.stringify(result) })",
+    why: "The LLM never touches data. Every problem becomes {error} (never a throw), so the model can read it and try again. tool_call_id links the answer to the question.",
+    without: "A throw on bad JSON fails the whole turn. No validation → in Phase 1 the model's guess would reach the booking database.",
+    q: "The model sends {\"topic\":\"parking\"}. What goes back to it?",
+    a: "{ error: 'topic must be one of hours, address, doctors, got \"parking\"' } as the tool message. The loop continues, and the model can correct itself or say it doesn't know." },
+  { ms: "333", f: "adapter", t: "mock", l: "POST /chat · 6 msgs",
+    title: "LLM round 2: same question, now with the answer attached", where: "ask.ts:21–22 (loop again)",
+    analogy: "Back to the colleague: \"Here's what the register says.\"",
+    code: "c-ask", hl: [21, 22], hist: 6, fresh: 0,
+    data: "messages: 6\n  system · user · assistant · user · assistant(tool_calls) · tool\n\nround = 2 of MAX_TOOL_ROUNDS = 3",
+    why: "The model must phrase the result for a caller. Our code doesn't write the sentence; it only supplies facts.",
+    without: "No round limit → a model that keeps asking for tools loops (and bills) forever. The test with 4 tool replies throws after 3 rounds.",
+    q: "Why send the full history again, not just the tool result?",
+    a: "The API is stateless: it remembers nothing between requests. Without the earlier messages it wouldn't know which question the tool result answers." },
+  { ms: "339", f: "mock", t: "adapter", l: "text: \"We are open…\"",
+    title: "A plain answer ends the loop", where: "ask.ts:23–25",
+    analogy: "The colleague gives the sentence to say.",
+    code: "c-ask", hl: [23, 24, 25], hist: 7, fresh: 1,
+    data: "\"message\": {\n  \"role\": \"assistant\",\n  \"content\": \"We are open Monday to Saturday, 10 am to 1 pm and 5 pm to 8 pm.\"\n},\n\"finish_reason\": \"stop\"",
+    why: "No tool calls means a final answer: store it (turn 3 needs it) and return the text.",
+    without: "Not storing it → on turn 3 the model doesn't know what it already said.",
+    q: "Turn 2 added how many messages to history in total?",
+    a: "4: user, assistant(tool_calls), tool, assistant. That's why the next LLM request had 8 messages in the 4-turn run." },
+  { ms: "339", f: "session", t: "browser", l: "{type:\"reply\"}",
+    title: "The reply text goes to the page first", where: "call-session.ts:184–185",
+    analogy: "The answer is written on the notepad before it's spoken.",
+    code: "c-turn", hl: [184, 185, 186], hist: 7, fresh: 0,
+    data: "{\"type\":\"reply\",\"text\":\"We are open Monday to Saturday, 10 am to 1 pm and 5 pm to 8 pm.\"}",
+    why: "If TTS fails later, the text is already visible. Empty replies stop here (TTS rejects empty text).",
+    without: "Text only after audio → a TTS failure hides what the bot meant.",
+    q: "If TTS fails now, does the history keep this reply?",
+    a: "Yes. askLlm already stored it. Only an LLM failure rolls history back (history.length = historyBefore)." },
+  { ms: "340", f: "adapter", t: "mock", l: "POST /text-to-speech · 16 kHz",
+    title: "TTS: ask for the pipeline's rate", where: "sarvam-tts.ts · synthesize()",
+    analogy: "The receptionist hands the sentence to the voice, saying which language, which voice, and how fast the tape must run.",
+    code: "c-tts", hl: [27, 28, 29, 31, 32], hist: 7, fresh: 0,
+    data: "{\n  \"text\": \"We are open Monday to Saturday, 10 am to 1 pm and 5 pm to 8 pm.\",\n  \"language_code\": \"en-IN\",\n  \"model\": \"bulbul:v3\",\n  \"speaker\": \"shubh\",\n  \"speech_sample_rate\": 16000,\n  \"output_audio_codec\": \"wav\"\n}",
+    why: "language_code comes from STT (the caller's language). 16000 matches the pipeline. Sarvam's default is 22050.",
+    without: "Drop speech_sample_rate → the break-test failed with: TTS returned 22050 Hz, expected 16000.",
+    q: "If we didn't check the rate and played 22,050 Hz audio as 16,000 Hz, how would it sound?",
+    a: "Slower and deeper: 22,050 / 16,000 ≈ 1.38× too slow. It's the sample-rate trap from Lesson 1." },
+  { ms: "358", f: "mock", t: "adapter", l: "audios: [base64 WAV]",
+    title: "Base64 WAV back to Int16, rate checked", where: "sarvam-tts.ts · parseTtsResponse()",
+    analogy: "The tape comes back in an envelope; the receptionist checks its speed label before playing.",
+    code: "c-ttsparse", hl: [49, 51, 53], hist: 7, fresh: 0,
+    data: "{ \"request_id\": \"mock\",\n  \"audios\": [\"<base64 WAV, 161340 chars, starts UklGRqTYAQBXQVZF>\"] }\n\n→ decodeWav → sampleRate 16000 ✓ → Int16Array(60480) = 3.78 s",
+    why: "JSON can't carry raw bytes, so audio comes as base64 text. decodeWav walks the chunks; the header's rate is checked, not trusted.",
+    without: "Assume a 44-byte header → a WAV with an extra LIST chunk would play its metadata as noise.",
+    q: "The WAV is 121,004 bytes. Why is the base64 161,340 characters?",
+    a: "Base64 turns every 3 bytes into 4 characters: ceil(121,004 / 3) × 4 = 161,340. About +33%. (\"UklGR…\" is base64 for \"RIFF\".)" },
+  { ms: "375", f: "session", t: "browser", l: "binary · 120,960 B",
+    title: "One binary WebSocket message", where: "call-session.ts · speak() + server.ts:96",
+    analogy: "The voice goes down the phone line as raw sound, not as a letter.",
+    code: "c-speak", hl: [199, 200, 204], hist: 7, fresh: 0,
+    data: "sendAudio(pcm):  60480 samples, 120960 bytes, 3.78 s\nfirst 8 samples: [0, 940, 1868, 2769, 3632, 4445, 5196, 5875]  ← the mock's 300 Hz tone rising\n\nalso saved: recordings/reply-1-2.wav (16000 Hz header)",
+    why: "Binary, not JSON + base64: no 33% overhead. Buffer.from(pcm.buffer, byteOffset, byteLength) sends exactly this view's bytes. reply-N-K.wav is the debug habit: listen to what was sent.",
+    without: "socket.send(pcm.buffer) on a view inside a bigger buffer → you send extra bytes from the rest of the buffer.",
+    q: "Same socket as the mic frames. Which direction is each binary message?",
+    a: "Browser → server: 640-byte mic frames (Phase A). Server → browser: one reply-sized PCM message (Phase C). Both are PCM16 16 kHz." },
+  { ms: "—", f: "browser", t: "browser", l: "ArrayBuffer → player worklet",
+    title: "The page hands audio to the audio thread", where: "index.html · socket.onmessage",
+    analogy: "The phone receives sound and passes it straight to the earpiece.",
+    code: "c-page", hl: [55, 57], hist: 7, fresh: 0,
+    data: "socket.binaryType = \"arraybuffer\"\nevent.data instanceof ArrayBuffer → true (120960 bytes)\nplayer.port.postMessage(buf, [buf])   // transferred, not copied",
+    why: "Same trick as Phase A's mic worklet, in reverse: transfer the buffer between threads with no copy.",
+    without: "Default binaryType is Blob → needs an extra await. JSON.parse on binary data throws.",
+    q: "After postMessage(buf, [buf]), what is buf.byteLength on the page?",
+    a: "0. Transferring moves ownership to the worklet, so the page's copy is detached." },
+  { ms: "—", f: "browser", t: "browser", l: "PcmPlayer 16k → 48k → speaker",
+    title: "Upsample and play", where: "pcm-play.js · PcmPlayer.fill()",
+    analogy: "The earpiece plays the tape at the right speed, smoothing between samples.",
+    code: "c-play", hl: [37, 38, 44, 46, 47], hist: 7, fresh: 0,
+    data: "step = 16000 / 48000 = 1/3\n60480 input samples → 181440 output samples at 48 kHz = 3.78 s\nworklet asks 128 samples per call → 1418 calls\nqueue empty → posts \"drained\"",
+    why: "Each output sample sits 1/3 of the way between two inputs: blend them (linear interpolation). Borrowing the next chunk's first sample means no click at chunk edges. clear() is ready for barge-in.",
+    without: "step = 1 → 60480 samples played at 48 kHz = 1.26 s: 3× fast and high (the break-test failed 3 tests).",
+    q: "Phase A averaged 3 → 1 (48k → 16k). What does this do instead, and why not just repeat each sample 3 times?",
+    a: "It creates 3 outputs per input by blending neighbours. Repeating samples makes stair-steps, which you hear as a buzz. Blending is smoother." },
+];
+
+// Failure modes: real outputs from this project's break-tests and runs.
+const BREAKS = [
+  { id: "mock", label: "Mock not running", at: 2,
+    out: "turn 1: stt error: fetch failed (ECONNREFUSED)\nturn 1: could not say sorry: fetch failed (ECONNREFUSED)",
+    what: "STT fails at the first hop. turnFailed sends error JSON and tries the sorry line, but TTS is on the same server, so it fails too. This is the one case where the caller hears nothing; the page still shows the error." },
+  { id: "key", label: "Wrong LLM key", at: 6,
+    out: "{\"type\":\"error\",\"stage\":\"llm\",\"message\":\"LLM failed: HTTP 401 Invalid API key\"}\n[mock] LLM 401 bad key\n[mock] TTS en-IN shubh 16000 Hz \"Sorry, I didn't get that. Could you say it again?\"\nturn 1: spoke 2.94 s",
+    what: "checkOk turns the 401 into a readable error. history.length = historyBefore removes the user line. Then the sorry line is spoken in the caller's language. Never silence." },
+  { id: "rate", label: "Remove speech_sample_rate", at: 13,
+    out: "FAIL  TTS returns 16 kHz PCM\nError: TTS returned 22050 Hz, expected 16000",
+    what: "The API default (22050) comes back. The rate check throws, so it never plays slow. In a live call this becomes a tts error (text shown, no audio)." },
+  { id: "hist", label: "Send only the last message", at: 6,
+    out: "× sends the whole history and appends the answer to it\nExpected: \"saw 2\"\nReceived: \"saw 1\"",
+    what: "llm.chat(history.slice(-1)): the model gets 1 message instead of all of them. No system prompt, no memory: on turn 3 \"What is my name?\" can't be answered." },
+  { id: "throw", label: "Rethrow the STT error", at: 1,
+    out: "× an STT error is reported, the caller hears sorry, the next turn still runs\nUnhandled Rejection\nUnhandled Rejection",
+    what: "One rejected promise in this.turns, and every later turn is skipped. One bad network call kills the rest of the call." },
+  { id: "step", label: "Player step = 1", at: 16,
+    out: "× 16 kHz → 48 kHz: 3 output samples per input, blended in between\n× joins chunks smoothly (uses the next chunk's first sample)\n× 1 s of audio lasts 1 s at the output rate (right speed)",
+    what: "Each 16 kHz sample is used once per 48 kHz output: 3× too fast, chipmunk pitch." },
+];
+
+const CHECKS = [
+  "Why Phase C starts from one utterance (Int16Array), not from frames.",
+  "Why turns get their own promise queue, separate from the VAD queue, and why runTurn must never throw.",
+  "Why STT gets a WAV file (with header) and why we don't set Content-Type for multipart.",
+  "Why the LLM is stateless and what `history` is; why it lives in CallSession, not a global.",
+  "The 4 messages a tool call adds: user, assistant(tool_calls), tool (tool_call_id), assistant.",
+  "Who runs the tool, why arguments is a string, and why tool errors are returned, not thrown.",
+  "Why MAX_TOOL_ROUNDS exists and what history.length = historyBefore protects.",
+  "Why we ask TTS for 16000 Hz and check the WAV header instead of trusting it.",
+  "Why bot audio goes as binary, not base64 JSON, and what transfer means for postMessage.",
+  "How PcmPlayer turns 16 kHz into 48 kHz, and what step = 1 would sound like.",
+  "What the caller hears when STT, the LLM or TTS fails, and the one case where they hear nothing.",
+];
+
+// ---------- drawing ----------
+const NS = "http://www.w3.org/2000/svg";
+const SVG_W = 600, TOP = 64, ROW = 44, LEFT = 40;
+const colX = {};
+COLS.forEach((c, i) => { colX[c.id] = LEFT + 30 + i * ((SVG_W - LEFT - 60) / (COLS.length - 1)); });
+const svg = document.getElementById("seq");
+const H = TOP + STEPS.length * ROW + 16;
+svg.setAttribute("viewBox", `0 0 ${SVG_W} ${H}`);
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function text(parent, x, y, cls, s, anchor) {
+  const t = el("text", { x, y, class: cls, "text-anchor": anchor || "middle" }, parent);
+  t.textContent = s;
+  return t;
+}
+
+for (const c of COLS) {
+  text(svg, colX[c.id], 22, "lifehd", c.t);
+  text(svg, colX[c.id], 36, "lifesub", c.s);
+  el("line", { x1: colX[c.id], y1: 44, x2: colX[c.id], y2: H - 6, class: "life" }, svg);
+}
+
+const rowEls = [];
+STEPS.forEach((s, i) => {
+  const y = TOP + i * ROW;
+  const g = el("g", { class: "row", tabindex: 0, role: "button", "aria-label": `Hop ${i + 1}: ${s.l}` }, svg);
+  el("rect", { x: 0, y: y - 4, width: SVG_W, height: ROW, class: "hit", rx: 6 }, g);
+  text(g, 4, y + 12, "n", String(i + 1), "start");
+  text(g, 4, y + 26, "ms", s.ms, "start");
+  const x1 = colX[s.f], x2 = colX[s.t], ay = y + 26;
+  if (x1 === x2) {
+    // Self call: a small loop to the right of the lifeline.
+    el("path", { d: `M${x1},${ay - 8} h26 v14 h-22` }, g);
+    el("path", { d: `M${x1 + 4},${ay + 1} l7,-4 v8 z`, class: "ah" }, g);
+    text(g, x1 + 32, ay + 2, "l", s.l, "start");
+  } else {
+    const dir = x2 > x1 ? 1 : -1;
+    el("line", { x1, y1: ay, x2: x2 - dir * 6, y2: ay }, g);
+    el("path", { d: `M${x2},${ay} l${-dir * 8},-4 v8 z`, class: "ah" }, g);
+    const lx = (x1 + x2) / 2;
+    const lbl = text(g, lx, ay - 6, "l", s.l);
+    // Keep labels inside the drawing (about 6 px per character at 11 px).
+    const half = s.l.length * 3.1;
+    if (lx - half < LEFT) lbl.setAttribute("x", LEFT + half);
+    if (lx + half > SVG_W - 4) lbl.setAttribute("x", SVG_W - 4 - half);
+  }
+  g.addEventListener("click", () => go(i));
+  g.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(i); }
+  });
+  rowEls.push(g);
+});
+
+// ---------- inspector ----------
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function codeHtml(id, hl) {
+  const node = document.getElementById(id);
+  const start = Number(node.dataset.start);
+  const lines = node.textContent.split("\n");
+  let n = start;
+  const out = lines.map((line) => {
+    // The speak snippet appends server.ts lines 96-101 after a marker comment.
+    if (line.startsWith("// ---- src/server.ts")) { n = 95; return `<span class="ln"><i></i>${esc(line)}</span>`; }
+    const cls = hl.includes(n) ? "ln hl" : "ln";
+    const html = `<span class="${cls}"><i>${n}</i>${esc(line)}</span>`;
+    n += 1;
+    return html;
+  });
+  return { file: node.dataset.file, html: out.join("") };
+}
+
+let cur = 0, brk = null;
+const insp = document.getElementById("insp");
+
+function histHtml(s, rolledBack) {
+  return HISTORY.slice(0, s.hist).map((m, i) => {
+    let cls = "msg";
+    if (i >= s.hist - s.fresh) cls += " new";
+    if (rolledBack && i >= 3) cls += " gone";
+    return `<div class="${cls}"><span class="r">${i}: ${esc(m.r)}</span><span class="c">${esc(m.c)}</span></div>`;
+  }).join("");
+}
+
+function render() {
+  const s = STEPS[cur];
+  const code = codeHtml(s.code, s.hl);
+  const b = brk ? BREAKS.find((x) => x.id === brk) : null;
+  const rolled = b && b.id === "key" && cur === b.at;
+  insp.innerHTML = `
+    <div class="panel head">
+      <div class="where">Hop ${cur + 1} / ${STEPS.length} · ${esc(s.ms)} ms · ${esc(s.where)}</div>
+      <h2>${esc(s.title)}</h2>
+      <p class="analogy">${esc(s.analogy)}</p>
+    </div>
+    ${b && cur === b.at ? `<div class="breakout"><h3 style="color:var(--red)">Broken: ${esc(b.label)}</h3><pre class="data">${esc(b.out)}</pre><p style="margin:10px 0 0">${esc(b.what)}</p></div>` : ""}
+    <div class="panel"><h3>Code · ${esc(code.file)}</h3><pre>${code.html}</pre></div>
+    <div class="panel"><h3>On the wire (captured)</h3><pre class="data">${esc(s.data)}</pre></div>
+    <div class="panel"><h3>Watch: this.history (${rolled ? "rolled back to 3" : s.hist + " messages"})</h3><div class="hist">${histHtml(s, rolled)}</div>
+      <p class="small" style="margin:8px 0 0">Red = added at this hop. Index 0 is always the system prompt.</p></div>
+    <div class="two">
+      <div class="box"><h3>Why this way</h3>${esc(s.why)}</div>
+      <div class="box bad"><h3>Without it</h3>${esc(s.without)}</div>
+    </div>
+    <div class="predict" id="pred"><p><b>Predict:</b> ${esc(s.q)}</p>
+      <button id="reveal" aria-expanded="false">Show answer</button>
+      <div class="ans">${esc(s.a)}</div></div>`;
+  document.getElementById("reveal").addEventListener("click", (ev) => {
+    const box = document.getElementById("pred");
+    box.classList.toggle("open");
+    const open = box.classList.contains("open");
+    ev.currentTarget.setAttribute("aria-expanded", String(open));
+    ev.currentTarget.textContent = open ? "Hide answer" : "Show answer";
+  });
+  rowEls.forEach((g, i) => {
+    g.classList.toggle("sel", i === cur);
+    g.classList.toggle("boom", !!b && i === b.at);
+    g.classList.toggle("dead", !!b && i > b.at);
+  });
+  document.getElementById("pos").textContent = `${cur + 1} / ${STEPS.length}`;
+}
+
+function go(i) {
+  cur = (i + STEPS.length) % STEPS.length;
+  render();
+}
+document.getElementById("next").addEventListener("click", () => go(cur + 1));
+document.getElementById("prev").addEventListener("click", () => go(cur - 1));
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.closest && ev.target.closest("button, .row, input")) return;
+  if (ev.key === "ArrowRight") go(cur + 1);
+  if (ev.key === "ArrowLeft") go(cur - 1);
+});
+
+const breaksEl = document.getElementById("breaks");
+breaksEl.innerHTML = BREAKS.map((b) =>
+  `<button class="brk" data-b="${esc(b.id)}" aria-pressed="false">${esc(b.label)}</button>`).join("");
+breaksEl.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-b]");
+  if (!btn) return;
+  brk = brk === btn.dataset.b ? null : btn.dataset.b;
+  for (const x of breaksEl.querySelectorAll("button")) x.setAttribute("aria-pressed", String(x.dataset.b === brk));
+  if (brk) cur = BREAKS.find((x) => x.id === brk).at;
+  render();
+});
+
+// ---------- interview checklist (remembered in this browser only) ----------
+let ticks = {};
+try { ticks = JSON.parse(localStorage.getItem("phase-c-ticks") || "{}"); } catch (e) { ticks = {}; }
+const checkEl = document.getElementById("check");
+checkEl.innerHTML = CHECKS.map((c, i) =>
+  `<li><input type="checkbox" id="ck${i}" ${ticks[i] ? "checked" : ""}><label for="ck${i}">${esc(c)}</label></li>`).join("");
+checkEl.addEventListener("change", (ev) => {
+  const i = ev.target.id.slice(2);
+  ticks[i] = ev.target.checked;
+  try { localStorage.setItem("phase-c-ticks", JSON.stringify(ticks)); } catch (e) { /* private mode: fine */ }
+});
+
+render();
+}
+</script>
+</body>
+</html>
