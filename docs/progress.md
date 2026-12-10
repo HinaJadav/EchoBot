@@ -98,6 +98,23 @@ Step 17 so far (2026-12-10, real Sarvam REST, browser, 3 turns, Phase C code unc
 
 Phase 0 is done when the checklist at the end of `docs/lessons/lesson-05-echo-bot.md` is ticked.
 
+## Phase G: Demo (attractive UI + public link on Render)
+
+Vercel can't host this: it needs a long-lived WebSocket and Silero in memory. One Render web service serves the page and the socket (free tier sleeps when idle, ~30 s cold start). A public link spends the Sarvam key, so the demo is guarded.
+
+| #   | Step                   | I learn                                                                                                                                                                   | Check it works                                                                               | Status                                       |
+| --- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| 18  | Latency to the browser | server → browser `{type:"latency", endSilence, wait, stt, llm, tts, voiceToVoice}` per turn                                                                               | session test gets one per counted turn; page can draw it                                     | ✅                                           |
+| 19  | Demo guard             | `DEMO_CODE` (socket URL `?code=`), `MAX_CALL_SECONDS` (180), `MAX_TURNS` (20), `SAVE_RECORDINGS=0` (don't store visitors' voices)                                         | pure guard tests; wrong code → socket closed with a reason; limit → `{type:"limit"}` + close | ✅                                           |
+| 20  | New UI                 | call button + state ring (listening / you / thinking / speaking), chat bubbles with language, cut-off line, latency bar per turn, sample prompts in 3 languages, code box | works on the mock in a browser; same page on a phone width                                   | ◐ built, not seen in a browser yet           |
+| 21  | Deploy to Render       | `render.yaml`, env vars in the dashboard (keys never in git), cold start                                                                                                  | you open the Render URL: wrong code refused, right code → one real turn                      | ◐ blueprint + clean build proven; you deploy |
+
+Phase G so far (2026-12-10, mock + local server):
+
+- Step 18: `{type:"latency", turn, endSilence, wait, stt, llm, tts, voiceToVoice}` per counted turn; turn without audio sends none.
+- Step 19: real server, `DEMO_CODE=clinic42 MAX_CALL_SECONDS=3`: wrong / no code → `limit` "Wrong or missing demo code." + close 4001; right code → hello, then at 3.0 s `limit` "time" + close 4002. `MAX_TURNS`: the utterance over the limit never reaches STT. Closing the socket aborts the running turn (a hang-up stops LLM + TTS spend). Limits are off locally (default 0); `render.yaml` turns them on.
+- Step 21: `REQUIRE_DEMO_CODE=1` with no `DEMO_CODE` → server refuses to start. Clean clone, `NODE_ENV=production npm ci --include=dev`, `npm start` on `PORT=10000` → page 200, code-less caller refused. Found: `echobot/package-lock.json` was gitignored (root rule), so `npm ci` failed; now un-ignored for echobot only.
+
 ## Phase 1 (after Phase 0): the phone
 
 - Browser mic/player → telephony WebSocket (μ-law 8 kHz, base64 JSON, provider `clear` event).

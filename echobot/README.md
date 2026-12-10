@@ -50,6 +50,7 @@ echobot/
 │  ├─ llm/            system prompt, tools (validate + run), askLlm tool loop,
 │  │                  sentences.ts (cut the streamed reply into sentences)
 │  ├─ latency/        TurnTimer (step times of one turn), percentile, median / p95 table
+│  ├─ demo/           guard.ts: demo code check, close codes and texts for limits
 │  ├─ mock/           mock-server.ts: fake providers, also used by the tests
 │  └─ session/        CallSession: one per WebSocket, all per-call state;
 │                     state.ts: listening / thinking / speaking
@@ -65,6 +66,16 @@ echobot/
 ├─ .env               real values, gitignored
 └─ eslint.config.js, tsconfig.json, package.json
 ```
+
+## Deploy the demo (Render)
+
+Vercel can't run this server (it needs a long-lived WebSocket and Silero in memory). `../render.yaml` describes one Render web service that serves the page and the socket.
+
+1. Push to GitHub. Render → **New → Blueprint** → pick this repo.
+2. Render asks for the secrets (`sync: false`): `SARVAM_API_KEY`, `LLM_API_KEY` (your Sarvam key) and `DEMO_CODE` (any word you share with viewers). They live only in Render, never in git.
+3. Deploy. Open the URL, type the code, **Start call**. Share `https://<your-app>.onrender.com/?code=<code>` to skip typing.
+
+Guard (step 19): wrong code → refused before any call state; calls end after `MAX_CALL_SECONDS=180` or `MAX_TURNS=20`; `SAVE_RECORDINGS=0` stores no voices; `REQUIRE_DEMO_CODE=1` stops the server from starting without a code. Free plan sleeps when idle: the first visit takes ~30-60 s.
 
 ## Providers (checked against docs.sarvam.ai, Dec 2026)
 

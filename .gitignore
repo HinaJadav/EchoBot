@@ -3,4 +3,6 @@ node_modules/
 *.wav
 !**/speech-sample.wav
 package-lock.json
+# echobot is deployed (render.yaml: npm ci): its lockfile pins the tested versions.
+!echobot/package-lock.json
 .claude/worktrees/

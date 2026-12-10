@@ -3,6 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { loadConfig } from "./config.js";
+import {
+  CLOSE_CODES,
+  codeAllowed,
+  LIMIT_TEXT,
+  type LimitReason,
+} from "./demo/guard.js";
 import { CallSession } from "./session/call-session.js";
 import { OpenAiCompatibleLlm } from "./providers/openai-llm.js";
 import { SarvamStt } from "./providers/sarvam-stt.js";
@@ -47,6 +53,9 @@ if (config.ttsStream) {
     config.ttsSpeaker,
   );
 }
+console.log(
+  `demo guard: code ${config.demoCode === null ? "off" : "on"}, MAX_CALL_SECONDS=${config.maxCallSeconds}, MAX_TURNS=${config.maxTurns}, SAVE_RECORDINGS=${config.saveRecordings ? 1 : 0}`,
+);
 console.log(
   `providers: STT + TTS ${config.sarvamBaseUrl}, LLM ${config.llmBaseUrl} (${config.llmModel}), STT_STREAM=${config.sttStream ? 1 : 0}, TTS_STREAM=${config.ttsStream ? 1 : 0}`,
 );
@@ -98,7 +107,24 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocketServer({ server });
 let nextCallId = 1;
 
-wss.on("connection", (socket) => {
+// Tells the page why (it shows the text), then closes with our own code.
+function endCall(socket: WebSocket, reason: LimitReason): void {
+  if (socket.readyState !== WebSocket.OPEN) {
+    return;
+  }
+  socket.send(
+    JSON.stringify({ type: "limit", reason: reason, text: LIMIT_TEXT[reason] }),
+  );
+  socket.close(CLOSE_CODES[reason], reason);
+}
+
+wss.on("connection", (socket, req) => {
+  // Checked before any call state exists: a wrong code costs nothing.
+  if (!codeAllowed(config.demoCode, req.url)) {
+    console.log("refused a call: wrong or missing demo code");
+    endCall(socket, "code");
+    return;
+  }
   const callId = nextCallId;
   nextCallId = nextCallId + 1;
   const session = new CallSession(callId, {
@@ -110,6 +136,9 @@ wss.on("connection", (socket) => {
     llm: llm,
     tts: tts,
     ttsStream: ttsStream,
+    maxTurns: config.maxTurns,
+    saveRecordings: config.saveRecordings,
+    endCall: (reason) => endCall(socket, reason),
     sendAudio: (pcm) => {
       if (socket.readyState === WebSocket.OPEN) {
         // Send exactly this array's bytes (a view may sit inside a bigger buffer).
@@ -133,7 +162,19 @@ wss.on("connection", (socket) => {
     }
   });
 
+  // Time limit: one timer per call, cleared when the call ends first.
+  let timeLimit: NodeJS.Timeout | null = null;
+  if (config.maxCallSeconds > 0) {
+    timeLimit = setTimeout(
+      () => endCall(socket, "time"),
+      config.maxCallSeconds * 1000,
+    );
+  }
+
   socket.on("close", () => {
+    if (timeLimit !== null) {
+      clearTimeout(timeLimit);
+    }
     session.onClose();
   });
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EchoBot architecture</title>
-<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: mic, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and player. Click any box for its file, function, data in and out, and what breaks without it. Step through traces of a frame, startup, a turn, a streaming turn, a barge-in or latency per step (median and p95), and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
+<meta name="claude:search" content="Interactive architecture diagram of a browser voice echo bot: mic, AudioWorklet, WebSocket, per-call session, Silero voice activity detection, speech-to-text, LLM tool loop, text-to-speech and player. Click any box for its file, function, data in and out, and what breaks without it. Step through traces of a frame, startup, a turn, a streaming turn, a barge-in, latency per step (median and p95) or a guarded demo call, and filter by build phase. Looks like a signal-flow schematic with lanes for browser, wire, server and disk.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -70,7 +70,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 <body>
 <section class="band">
   <h1>One socket, one call: from your voice to the bot's reply</h1>
-  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn), Phase C (STT → LLM with tools → TTS → player), Phase D (streaming STT, LLM and TTS with REST fallback, bot states), Phase E (barge-in: talk over the bot and it stops; a cough doesn't) and Phase F step 16 (latency per step, median and p95 over 20 turns), all against the mock. Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
+  <p class="lede">EchoBot after Phase A (mic → WAV), Phase B (VAD + end-of-turn), Phase C (STT → LLM with tools → TTS → player), Phase D (streaming STT, LLM and TTS with REST fallback, bot states), Phase E (barge-in: talk over the bot and it stops; a cough doesn't), Phase F step 16 (latency per step, median and p95 over 20 turns) and Phase G (demo page, demo code + call limits, Render deploy), mostly against the mock. Click any box for its file, function and failure mode. Use the trace to light up one path, hop by hop.</p>
   <div class="bar">
     <div class="grp" id="phases"><span>Phase</span>
       <button data-ph="all" aria-pressed="true">All</button>
@@ -80,6 +80,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
       <button data-ph="D" aria-pressed="false">D · streaming</button>
       <button data-ph="E" aria-pressed="false">E · barge-in</button>
       <button data-ph="F" aria-pressed="false">F · latency</button>
+      <button data-ph="G" aria-pressed="false">G · demo</button>
     </div>
     <div class="grp" id="traces"><span>Trace</span>
       <button data-tr="frame" aria-pressed="false">A frame's journey</button>
@@ -88,6 +89,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
       <button data-tr="stream" aria-pressed="false">Streaming turn (D)</button>
       <button data-tr="bargein" aria-pressed="false">Barge-in (E)</button>
       <button data-tr="latency" aria-pressed="false">Latency (F)</button>
+      <button data-tr="demo" aria-pressed="false">Demo call (G)</button>
       <button id="prev" aria-label="Previous step">◀</button>
       <button id="next" aria-label="Next step">▶</button>
     </div>
@@ -102,7 +104,7 @@ td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
 
 <section class="band main" style="padding-top:0">
   <figure style="margin:0">
-    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 2050" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet. Phase D streams all three: audio goes to STT while you speak, LLM text is cut into sentences as it arrives, and TTS audio is played chunk by chunk, each with a REST fallback. Phase E: speech over the bot (300 ms voiced) aborts the LLM and TTS, clears the browser player and keeps only the heard words in the history. Phase F: a TurnTimer per turn times endSilence, STT, LLM and TTS; the call logs median and p95 when it closes."></svg></div>
+    <div class="scroll"><svg class="dia" id="dia" viewBox="0 0 1210 2150" role="group" aria-label="EchoBot pipeline: browser mic and AudioWorklet send 20 ms PCM16 frames over a WebSocket to a per-call session, which queues them through a rechunker, Silero VAD, utterance collector and turn detector, writing utterance and call WAV files. Each finished utterance goes through speech-to-text, an LLM tool loop and text-to-speech, and the reply audio plays in a browser player worklet. Phase D streams all three: audio goes to STT while you speak, LLM text is cut into sentences as it arrives, and TTS audio is played chunk by chunk, each with a REST fallback. Phase E: speech over the bot (300 ms voiced) aborts the LLM and TTS, clears the browser player and keeps only the heard words in the history. Phase F: a TurnTimer per turn times endSilence, STT, LLM and TTS; the call logs median and p95 when it closes. Phase G: a demo code and call limits guard the public Render deploy; the page draws state, chat and a latency bar per turn."></svg></div>
     <figcaption class="lede" style="margin-top:8px;font-size:14px">Lanes show where code runs. Every wire is labelled with what travels on it.</figcaption>
   </figure>
   <aside class="panel" id="panel" aria-live="polite"></aside>
@@ -339,6 +341,18 @@ const NODES = [
     file: "scripts/send-wav.ts + test-data/one-sentence.wav", fn: "oneTurn(n): play, 1 s silence, wait for listening", in: "one-sentence WAV (2.7 s)", out: "20 turns in one call; socket close → server table",
     code: "while (repliesDone === before) { if (performance.now() > deadline) return; await sleep(10) }",
     why: "Waits for the bot to finish each reply: the next sentence during the reply would be a barge-in, not a turn. one-sentence.wav = speech-3s.wav cut before its 0.3 s burst, so one play = one turn.", fail: "Loop speech-3s.wav → its burst queues a second turn behind the first; stt then includes the wait." },
+  { id: "page", c: "B", r: 20, ph: "G", t: "Demo page", s: "ring · chat · latency bar",
+    file: "public/index.html", fn: "startCall(), onMessage(), addLatency(), markCutOff()", in: "state, speech_start/end, transcript, reply, interrupted, latency, limit", out: "socket ws://host/?code=…, mic frames",
+    code: "bodyEl.dataset.state = userSpeaking ? \"user\" : botState",
+    why: "The socket opens on Start call (one call = one socket = fresh history), with the code in the URL. You speaking wins over the bot's state. All text via textContent: transcripts are not ours.", fail: "Open the socket on page load → no way to send the code; innerHTML → a transcript could inject markup." },
+  { id: "demoguard", c: "C1", r: 20, ph: "G", t: "Demo guard", s: "code · time · turns",
+    file: "src/demo/guard.ts + server.ts + call-session.ts", fn: "codeAllowed(DEMO_CODE, req.url), endCall(socket, reason)", in: "?code=, MAX_CALL_SECONDS, MAX_TURNS", out: "{type:limit, reason, text} + close 4001/4002/4003",
+    code: "if (!codeAllowed(config.demoCode, req.url)) { endCall(socket, \"code\"); return }",
+    why: "A public link spends the Sarvam key. Checked before any call state, so a wrong code costs nothing. Over MAX_TURNS the utterance never reaches STT. Closing the socket aborts the running turn.", fail: "No guard → anyone with the link talks on your key; no close abort → a hang-up mid-reply still pays for LLM + TTS." },
+  { id: "render", c: "D", r: 20, ph: "G", t: "render.yaml", s: "one web service, secrets in dashboard",
+    file: "render.yaml (repo root)", fn: "buildCommand npm ci --include=dev, startCommand npm start", in: "repo + dashboard secrets (sync: false)", out: "https://<app>.onrender.com",
+    code: "REQUIRE_DEMO_CODE: \"1\" → server refuses to start without DEMO_CODE",
+    why: "Vercel functions can't hold a WebSocket or Silero in memory. Render runs the same npm start. tsx is a devDependency, hence --include=dev.", fail: "Lockfile gitignored → npm ci fails (found in a clean-clone run). No REQUIRE_DEMO_CODE → a forgotten code = open demo." },
 ];
 
 // fo / to = shift the start / end point along the box side (px), ly = move the label.
@@ -405,6 +419,10 @@ const EDGES = [
   { id: "e60", f: "speakd", t: "timer", k: "startup", ph: "F", l: "mark firstAudio", fo: 30, ly: 60 },
   { id: "e61", f: "timer", t: "summary", k: "data", ph: "F", l: "TurnLatency ms" },
   { id: "e62", f: "turns", t: "summary", k: "event", ph: "F", l: "close → table" },
+  { id: "e63", f: "page", t: "demoguard", k: "data", ph: "G", l: "ws ?code=" },
+  { id: "e64", f: "demoguard", t: "page", k: "event", ph: "G", l: "limit + close 400x", fo: 18, to: 18 },
+  { id: "e65", f: "timer", t: "page", k: "event", ph: "G", l: "{type:latency}", ly: -40 },
+  { id: "e66", f: "render", t: "demoguard", k: "startup", ph: "G", l: "DEMO_CODE, limits", ly: 30 },
 ];
 
 const TRACES = {
@@ -479,6 +497,12 @@ const TRACES = {
     { n: ["timer", "summary"], e: ["e61"], x: "Turn ends → result(): steps add up to <b>voice-to-voice</b> (mock median 1075 ms). No audio (STT 403) → \"not counted\"." },
     { n: ["turns", "summary"], e: ["e62"], x: "Socket closes → after the last turn settles, <b>median + p95</b> per step is logged. Real Sarvam numbers: step 17." },
   ],
+  demo: [
+    { n: ["render", "demoguard"], e: ["e66"], x: "Render starts <b>npm start</b> with DEMO_CODE + limits from the dashboard. No code and REQUIRE_DEMO_CODE=1 → the server refuses to start." },
+    { n: ["page", "demoguard"], e: ["e63"], x: "Start call → <b>ws://host/?code=…</b>. Wrong code: <b>{type:limit, reason:code}</b> + close 4001 before any call state (tested: 0.0 s)." },
+    { n: ["demoguard", "page"], e: ["e64"], x: "Right code → a normal call. At MAX_CALL_SECONDS (tested with 3: closed at 3.0 s, 4002) or MAX_TURNS (4003) the page shows why." },
+    { n: ["timer", "page"], e: ["e65"], x: "Each counted turn → <b>{type:latency}</b> → a stacked bar: end of speech · wait · STT · LLM · TTS, plus the median." },
+  ],
 };
 
 const FORMATS = [
@@ -526,7 +550,7 @@ for (const k of ["data", "event", "startup"]) {
 }
 
 for (const L of LANES) {
-  el("rect", { x: L.x, y: 6, width: L.w, height: 2036, rx: 10, class: "lanebg" }, svg);
+  el("rect", { x: L.x, y: 6, width: L.w, height: 2136, rx: 10, class: "lanebg" }, svg);
   txt(svg, L.x + 12, 30, "lanehd", L.t);
 }
 

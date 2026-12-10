@@ -1,153 +1,879 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
-    <!-- Without this, a browser may read the UTF-8 bytes of ⚪ and — as windows-1252 → "âšª", "â€”". -->
+    <!-- First in <head>: without it, ⚪ and — can show as "âšª", "â€”" (UTF-8 read as windows-1252). -->
     <meta charset="utf-8" />
-    <title>EchoBot</title>
-  </head>
-  <body>
-    <h1>EchoBot</h1>
-    <p id="status">connecting...</p>
-    <button id="start" disabled>Start mic</button>
-    <button id="stop" disabled>Stop</button>
-    <p id="frames">frames sent: 0</p>
-    <p id="turn">⚪ silence — utterances: 0</p>
-    <p id="bot">bot: listening</p>
-    <p>
-      <small
-        >Talk over the bot to stop it (barge-in). Headphones are safest: on a
-        loud speaker the bot's own voice can stop it.</small
-      >
-    </p>
-    <div id="chat"></div>
-    <script>
-      const statusEl = document.getElementById("status");
-      const framesEl = document.getElementById("frames");
-      const turnEl = document.getElementById("turn");
-      const chatEl = document.getElementById("chat");
-      const botEl = document.getElementById("bot");
-      let player = null; // AudioWorkletNode that plays the bot's voice
-      let utterances = 0;
-      const startButton = document.getElementById("start");
-      const stopButton = document.getElementById("stop");
-      // Same host as the page. An https page (Codespaces) may only open wss://, else the browser blocks it.
-      const wsProtocol = location.protocol === "https:" ? "wss://" : "ws://";
-      const socket = new WebSocket(wsProtocol + location.host);
-      // Binary messages arrive as ArrayBuffer (default is Blob, which needs an extra await).
-      socket.binaryType = "arraybuffer";
-      let audioContext = null;
-      let micStream = null;
-      let framesSent = 0;
-
-      socket.onopen = () => {
-        statusEl.textContent = "connected";
-        startButton.disabled = false;
-        socket.send(JSON.stringify({ type: "hello", from: "browser" }));
-      };
-
-      // One line in the chat: textContent (not innerHTML), so the bot's text can't inject HTML.
-      function addLine(who, text) {
-        const line = document.createElement("p");
-        line.textContent = who + ": " + text;
-        chatEl.append(line);
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shree Clinic · AI receptionist</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f766e'/%3E%3Cpath d='M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z' fill='white'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Gujarati:wght@400;600&display=swap"
+    />
+    <style>
+      /* Calm clinic look: white + deep teal, one warm accent for "you".
+         Each call state has its own colour, used by the ring, the label and the chips. */
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f4f7f6, #0d1716);
+        --card: light-dark(#ffffff, #142321);
+        --ink: light-dark(#10201d, #e6f0ee);
+        --muted: light-dark(#5b6b68, #93a7a3);
+        --line: light-dark(#dde6e4, #24403c);
+        --teal: #0f766e;
+        --idle: light-dark(#94a3a0, #5d7470);
+        --listening: #0f766e;
+        --user: #e8590c;
+        --thinking: #b7791f;
+        --speaking: #2563eb;
+        --font:
+          "Manrope", "Noto Sans Devanagari", "Noto Sans Gujarati", system-ui,
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 16px/1.5 var(--font);
+      }
+      header,
+      main,
+      footer {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding-top: 24px;
+        flex-wrap: wrap;
+      }
+      .logo {
+        width: 40px;
+        height: 40px;
+      }
+      h1 {
+        font-size: 22px;
+        line-height: 1.1;
+        margin: 0;
+      }
+      .sub {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .langs {
+        margin-left: auto;
+        display: flex;
+        gap: 6px;
+      }
+      .chip {
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 2px 10px;
+        font-size: 13px;
+        color: var(--muted);
+        background: var(--card);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+        gap: 20px;
+        margin-top: 20px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        padding: 24px;
       }
 
-      socket.onmessage = (event) => {
-        // Binary = bot speech (PCM16 16 kHz). Transfer it to the player worklet.
-        if (event.data instanceof ArrayBuffer) {
-          if (player !== null) {
-            player.port.postMessage(event.data, [event.data]);
-          }
-          return;
+      /* Call panel: the big button and its live ring. */
+      .call {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 14px;
+      }
+      .orb {
+        --c: var(--idle);
+        --level: 0; /* 0..1 mic loudness, set by script while you speak */
+        position: relative;
+        width: 190px;
+        height: 190px;
+        margin: 12px 0 4px;
+        display: grid;
+        place-items: center;
+      }
+      .orb::before,
+      .orb::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 3px solid var(--c);
+        opacity: 0.35;
+        transition: border-color 0.3s;
+      }
+      .orb::after {
+        inset: 14px;
+        opacity: 0.7;
+        transform: scale(calc(1 + var(--level) * 0.18));
+        transition:
+          transform 0.08s linear,
+          border-color 0.3s;
+      }
+      .orb-core {
+        width: 124px;
+        height: 124px;
+        border-radius: 50%;
+        background: var(--c);
+        color: #fff;
+        display: grid;
+        place-items: center;
+        transition: background 0.3s;
+        box-shadow: 0 12px 30px color-mix(in srgb, var(--c) 35%, transparent);
+      }
+      .orb-core svg {
+        width: 46px;
+        height: 46px;
+      }
+      .bars {
+        display: none;
+        gap: 5px;
+        align-items: center;
+        height: 40px;
+      }
+      .bars i {
+        width: 6px;
+        height: 100%;
+        border-radius: 3px;
+        background: #fff;
+        animation: bar 0.9s ease-in-out infinite;
+      }
+      .bars i:nth-child(2) {
+        animation-delay: -0.2s;
+      }
+      .bars i:nth-child(3) {
+        animation-delay: -0.4s;
+      }
+      .bars i:nth-child(4) {
+        animation-delay: -0.6s;
+      }
+      @keyframes bar {
+        0%,
+        100% {
+          transform: scaleY(0.3);
         }
-        const msg = JSON.parse(event.data);
-        if (msg.type === "hello") {
-          statusEl.textContent = "connected as call " + msg.callId;
-        } else if (msg.type === "speech_start") {
-          turnEl.textContent = "🟢 you are speaking";
-        } else if (msg.type === "speech_end") {
-          utterances += 1;
-          turnEl.textContent = "⚪ silence — utterances: " + utterances;
-        } else if (msg.type === "transcript") {
-          addLine("You", msg.text);
-        } else if (msg.type === "reply") {
-          addLine("Bot", msg.text);
-        } else if (msg.type === "clear") {
-          // Barge-in: drop the bot audio still queued in the player, at once.
-          if (player !== null) {
-            player.port.postMessage("clear");
-          }
-        } else if (msg.type === "interrupted") {
-          addLine("Bot (cut off, you heard)", msg.heard);
-        } else if (msg.type === "state") {
-          botEl.textContent = "bot: " + msg.state;
-        } else if (msg.type === "error") {
-          addLine("Error (" + msg.stage + ")", msg.message);
+        50% {
+          transform: scaleY(1);
         }
-      };
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @keyframes breathe {
+        50% {
+          transform: scale(1.06);
+          opacity: 0.15;
+        }
+      }
+      body[data-state="listening"] .orb {
+        --c: var(--listening);
+      }
+      body[data-state="listening"] .orb::before {
+        animation: breathe 2.4s ease-in-out infinite;
+      }
+      body[data-state="user"] .orb {
+        --c: var(--user);
+      }
+      body[data-state="thinking"] .orb {
+        --c: var(--thinking);
+      }
+      body[data-state="thinking"] .orb::before {
+        border-style: dashed;
+        opacity: 0.8;
+        animation: spin 2.5s linear infinite;
+      }
+      body[data-state="speaking"] .orb {
+        --c: var(--speaking);
+      }
+      body[data-state="speaking"] .mic-icon {
+        display: none;
+      }
+      body[data-state="speaking"] .bars {
+        display: flex;
+      }
+      .state {
+        font-size: 20px;
+        font-weight: 800;
+        line-height: 1.2;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 14px;
+        max-width: 30ch;
+      }
+      .timer {
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .controls {
+        display: flex;
+        gap: 10px;
+        width: 100%;
+        max-width: 320px;
+      }
+      input,
+      button {
+        font: inherit;
+        font-size: 16px;
+        min-height: 46px;
+        border-radius: 12px;
+      }
+      input {
+        flex: 1;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        color: var(--ink);
+        padding: 0 12px;
+      }
+      button {
+        border: 0;
+        padding: 0 20px;
+        font-weight: 600;
+        cursor: pointer;
+        background: var(--teal);
+        color: #fff;
+      }
+      button.end {
+        background: #c92a2a;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 3px solid color-mix(in srgb, var(--teal) 60%, transparent);
+        outline-offset: 2px;
+      }
+      .notice {
+        display: none;
+        width: 100%;
+        border-radius: 12px;
+        padding: 10px 14px;
+        font-size: 14px;
+        background: color-mix(in srgb, #c92a2a 12%, var(--card));
+        color: light-dark(#8a1c1c, #ffb3b3);
+      }
+      .notice.show {
+        display: block;
+      }
 
-      socket.onclose = () => {
-        statusEl.textContent = "disconnected";
-        startButton.disabled = true;
-        stopButton.disabled = true;
-      };
+      /* Conversation panel. */
+      .convo {
+        display: flex;
+        flex-direction: column;
+        min-height: 460px;
+      }
+      .convo h2,
+      .lat h2 {
+        font-size: 15px;
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      #chat {
+        flex: 1;
+        overflow-y: auto;
+        max-height: 520px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding-right: 4px;
+      }
+      .msg {
+        max-width: 85%;
+        padding: 10px 14px;
+        border-radius: 16px;
+        overflow-wrap: anywhere;
+      }
+      .msg.you {
+        align-self: flex-end;
+        background: color-mix(in srgb, var(--user) 14%, var(--card));
+        border-bottom-right-radius: 4px;
+      }
+      .msg.bot {
+        align-self: flex-start;
+        background: color-mix(in srgb, var(--teal) 10%, var(--card));
+        border-bottom-left-radius: 4px;
+      }
+      .msg.sys {
+        align-self: center;
+        font-size: 13px;
+        color: var(--muted);
+        background: none;
+        padding: 2px;
+      }
+      .msg .tag {
+        display: block;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 2px;
+      }
+      .msg .cut {
+        text-decoration: line-through;
+        opacity: 0.45;
+      }
+      .tries {
+        display: grid;
+        gap: 8px;
+        margin: auto 0;
+      }
+      .tries p {
+        margin: 0 0 4px;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .try {
+        border: 1px dashed var(--line);
+        border-radius: 12px;
+        padding: 8px 12px;
+      }
+      .try small {
+        color: var(--muted);
+        margin-right: 6px;
+      }
 
-      startButton.onclick = async () => {
+      /* Latency strip: one stacked bar per turn, newest first. */
+      .lat {
+        grid-column: 1 / -1;
+      }
+      .lat-head {
+        display: flex;
+        align-items: baseline;
+        gap: 16px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      .big {
+        font-size: 34px;
+        font-weight: 800;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+      }
+      .legend {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        color: var(--muted);
+        margin-left: auto;
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        margin-right: 5px;
+        background: var(--k);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 4.5em minmax(0, 1fr) 4.5em;
+        gap: 10px;
+        align-items: center;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        margin-bottom: 6px;
+      }
+      .row .num {
+        text-align: right;
+        white-space: nowrap;
+      }
+      .stack {
+        display: flex;
+        height: 18px;
+        border-radius: 6px;
+        overflow: hidden;
+        background: var(--bg);
+      }
+      .stack b {
+        background: var(--k);
+        min-width: 2px;
+      }
+      .empty {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      footer {
+        color: var(--muted);
+        font-size: 13px;
+        padding-top: 18px;
+        padding-bottom: 32px;
+      }
+      @media (max-width: 800px) {
+        main {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .convo {
+          min-height: 320px;
+        }
+        .langs {
+          margin-left: 0;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .orb::before,
+        .bars i {
+          animation: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body data-state="idle">
+    <header>
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#0f766e" />
+        <path d="M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z" fill="#fff" />
+      </svg>
+      <div>
+        <h1>Shree Clinic</h1>
+        <div class="sub">AI receptionist · voice demo</div>
+      </div>
+      <div class="langs" aria-label="Languages">
+        <span class="chip">English</span>
+        <span class="chip">हिन्दी</span>
+        <span class="chip">ગુજરાતી</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="card call" aria-label="Call">
+        <div class="orb" id="orb">
+          <div class="orb-core">
+            <svg
+              class="mic-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+            </svg>
+            <div class="bars" aria-hidden="true">
+              <i></i><i></i><i></i><i></i>
+            </div>
+          </div>
+        </div>
+        <div class="state" id="state" aria-live="polite">Ready to call</div>
+        <div class="hint" id="hint">
+          Ask about timings, address or the doctor, in any of the 3 languages.
+        </div>
+        <div class="timer" id="timer">00:00</div>
+        <div class="controls">
+          <input
+            id="code"
+            type="password"
+            placeholder="Demo code"
+            autocomplete="off"
+            aria-label="Demo code"
+          />
+          <button id="call">Start call</button>
+        </div>
+        <div class="notice" id="notice" role="alert"></div>
+        <div class="hint">
+          🎧 Headphones work best: on a loud speaker the bot can hear itself.
+        </div>
+      </section>
+
+      <section class="card convo" aria-label="Conversation">
+        <h2>Conversation</h2>
+        <div id="chat" aria-live="polite">
+          <div class="tries" id="tries">
+            <p>Try saying</p>
+            <div class="try">
+              <small>EN</small>What time does the clinic open?
+            </div>
+            <div class="try"><small>हिं</small>डॉक्टर कौन है?</div>
+            <div class="try"><small>ગુ</small>ક્લિનિક ક્યાં આવેલું છે?</div>
+            <div class="try">
+              <small>Barge-in</small>While it answers, just say “Stop.”
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card lat" aria-label="Latency">
+        <div class="lat-head">
+          <div>
+            <h2>Voice-to-voice, last turn</h2>
+            <span class="big" id="last">–</span>
+          </div>
+          <div>
+            <h2>Median</h2>
+            <span class="big" id="median">–</span>
+          </div>
+          <div class="legend">
+            <span style="--k: #94a3b8">end of speech</span>
+            <span style="--k: #c4b5fd">wait</span>
+            <span style="--k: #f59e0b">speech-to-text</span>
+            <span style="--k: #0f766e">LLM</span>
+            <span style="--k: #2563eb">text-to-speech</span>
+          </div>
+        </div>
+        <div id="rows">
+          <p class="empty">Each turn shows up here as a bar.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      Built from scratch: browser mic → Silero VAD → Sarvam speech-to-text → LLM
+      with tools → Sarvam text-to-speech, streaming, with barge-in. Demo: calls
+      may be limited in time and turns.
+    </footer>
+
+    <script>
+      {
+        const bodyEl = document.body;
+        const orbEl = document.getElementById("orb");
+        const stateEl = document.getElementById("state");
+        const hintEl = document.getElementById("hint");
+        const timerEl = document.getElementById("timer");
+        const codeEl = document.getElementById("code");
+        const callButton = document.getElementById("call");
+        const noticeEl = document.getElementById("notice");
+        const chatEl = document.getElementById("chat");
+        const triesEl = document.getElementById("tries");
+        const rowsEl = document.getElementById("rows");
+        const lastEl = document.getElementById("last");
+        const medianEl = document.getElementById("median");
+
+        // What the big label says in each state.
+        const STATES = {
+          idle: [
+            "Ready to call",
+            "Ask about timings, address or the doctor, in any of the 3 languages.",
+          ],
+          listening: ["Listening…", "Speak whenever you're ready."],
+          user: ["You're speaking", "Pause for a moment when you're done."],
+          thinking: ["Thinking…", "Transcribing and asking the assistant."],
+          speaking: ["Speaking", "Talk over it to interrupt."],
+        };
+        const LANGS = { "en-IN": "EN", "hi-IN": "हिं", "gu-IN": "ગુ" };
+        // Latency steps in order, with the legend colour of each.
+        const STEPS = [
+          ["endSilence", "#94a3b8"],
+          ["wait", "#c4b5fd"],
+          ["stt", "#f59e0b"],
+          ["llm", "#0f766e"],
+          ["tts", "#2563eb"],
+        ];
+
+        let socket = null;
+        let audioContext = null;
+        let micStream = null;
+        let player = null; // AudioWorkletNode that plays the bot's voice
+        let botState = "listening";
+        let userSpeaking = false;
+        let lastBotLine = null; // the bubble a cut-off marks
+        let callStartedAt = 0;
+        let timerId = null;
+        let level = 0; // smoothed mic loudness 0..1
+        const voiceTimes = []; // voiceToVoice of every turn this page has seen
+
+        // A shared link can carry the code: ...?code=abc. Else the last one typed.
+        const urlCode = new URLSearchParams(location.search).get("code");
         try {
-          // Browser cleans the mic signal for us: echo cancel + noise suppression.
-          micStream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              channelCount: 1,
-              echoCancellation: true,
-              noiseSuppression: true,
-            },
-          });
-        } catch (err) {
-          statusEl.textContent = "mic blocked: " + err.message;
-          return;
+          codeEl.value = urlCode ?? localStorage.getItem("demoCode") ?? "";
+        } catch {
+          codeEl.value = urlCode ?? "";
         }
-        audioContext = new AudioContext(); // usually 48000 Hz
-        await audioContext.audioWorklet.addModule("/mic-processor.js");
-        const source = audioContext.createMediaStreamSource(micStream);
-        const worklet = new AudioWorkletNode(audioContext, "mic-processor");
 
-        // Each message = one 20 ms frame (ArrayBuffer, 640 bytes) → one binary WebSocket message.
-        worklet.port.onmessage = (event) => {
-          if (socket.readyState !== WebSocket.OPEN) {
+        // You speaking wins over the bot's state: that is what the caller cares about.
+        function showState() {
+          let state = "idle";
+          if (socket !== null) {
+            state = userSpeaking ? "user" : botState;
+          }
+          bodyEl.dataset.state = state;
+          stateEl.textContent = STATES[state][0];
+          hintEl.textContent = STATES[state][1];
+        }
+
+        function showNotice(text) {
+          noticeEl.textContent = text;
+          noticeEl.classList.toggle("show", text !== "");
+        }
+
+        // textContent only: the transcript and reply are not ours, they must never become HTML.
+        function addBubble(kind, text, tag) {
+          if (triesEl.isConnected) {
+            triesEl.remove();
+          }
+          const bubble = document.createElement("div");
+          bubble.className = "msg " + kind;
+          if (tag) {
+            const tagEl = document.createElement("span");
+            tagEl.className = "tag";
+            tagEl.textContent = tag;
+            bubble.append(tagEl);
+          }
+          const textEl = document.createElement("span");
+          textEl.textContent = text;
+          bubble.append(textEl);
+          chatEl.append(bubble);
+          chatEl.scrollTop = chatEl.scrollHeight;
+          return bubble;
+        }
+
+        // Barge-in: keep what was heard, strike the rest.
+        function markCutOff(heard) {
+          // Stopped before the full reply arrived (LLM aborted): show only what was heard.
+          if (lastBotLine === null) {
+            if (heard !== "") {
+              addBubble("bot", heard, "Bot · interrupted");
+            }
             return;
           }
-          socket.send(event.data);
-          framesSent += 1;
-          framesEl.textContent = "frames sent: " + framesSent;
-        };
-
-        // Bot voice: player worklet → speaker. 1 output channel (mono).
-        await audioContext.audioWorklet.addModule("/player-processor.js");
-        player = new AudioWorkletNode(audioContext, "player-processor", {
-          outputChannelCount: [1],
-        });
-        player.connect(audioContext.destination);
-
-        source.connect(worklet);
-        // The worklet outputs silence. Connecting it to the speaker keeps the graph pulling audio.
-        worklet.connect(audioContext.destination);
-        startButton.disabled = true;
-        stopButton.disabled = false;
-        statusEl.textContent =
-          "recording at " + audioContext.sampleRate + " Hz";
-      };
-
-      stopButton.onclick = () => {
-        socket.send(JSON.stringify({ type: "stop" })); // server saves out-N.wav
-        for (const track of micStream.getTracks()) {
-          track.stop(); // turns off the mic light
+          const textEl = lastBotLine.lastChild;
+          const full = textEl.textContent;
+          textEl.textContent = "";
+          const heardEl = document.createElement("span");
+          heardEl.textContent = heard;
+          const restEl = document.createElement("span");
+          restEl.className = "cut";
+          restEl.textContent = full.startsWith(heard)
+            ? full.slice(heard.length)
+            : " " + full;
+          textEl.append(heardEl, restEl);
+          lastBotLine.firstChild.textContent = "Bot · interrupted";
         }
-        audioContext.close();
-        player = null;
-        startButton.disabled = false;
-        stopButton.disabled = true;
-        statusEl.textContent = "stopped, saved on server";
-      };
+
+        function seconds(ms) {
+          return (ms / 1000).toFixed(2) + " s";
+        }
+
+        // Newest turn on top; each bar segment is that step's share of the turn.
+        function addLatency(msg) {
+          if (voiceTimes.length === 0) {
+            rowsEl.textContent = "";
+          }
+          voiceTimes.push(msg.voiceToVoice);
+          const row = document.createElement("div");
+          row.className = "row";
+          const label = document.createElement("span");
+          label.textContent = "Turn " + msg.turn;
+          const stack = document.createElement("div");
+          stack.className = "stack";
+          for (const [name, colour] of STEPS) {
+            const part = document.createElement("b");
+            part.style.setProperty("--k", colour);
+            part.style.width = (100 * msg[name]) / msg.voiceToVoice + "%";
+            part.title = name + " " + msg[name] + " ms";
+            stack.append(part);
+          }
+          const total = document.createElement("span");
+          total.className = "num";
+          total.textContent = seconds(msg.voiceToVoice);
+          row.append(label, stack, total);
+          rowsEl.prepend(row);
+          lastEl.textContent = seconds(msg.voiceToVoice);
+          const sorted = [...voiceTimes].sort((a, b) => a - b);
+          medianEl.textContent = seconds(
+            sorted[Math.ceil(sorted.length / 2) - 1],
+          );
+        }
+
+        function onMessage(event) {
+          // Binary = bot speech (PCM16 16 kHz). Transfer it to the player worklet.
+          if (event.data instanceof ArrayBuffer) {
+            if (player !== null) {
+              player.port.postMessage(event.data, [event.data]);
+            }
+            return;
+          }
+          const msg = JSON.parse(event.data);
+          if (msg.type === "speech_start") {
+            userSpeaking = true;
+          } else if (msg.type === "speech_end") {
+            userSpeaking = false;
+          } else if (msg.type === "state") {
+            botState = msg.state;
+          } else if (msg.type === "transcript") {
+            lastBotLine = null; // a new turn: a cut-off must not mark the last turn's reply
+            addBubble(
+              "you",
+              msg.text,
+              "You · " + (LANGS[msg.lang] ?? msg.lang ?? ""),
+            );
+          } else if (msg.type === "reply") {
+            lastBotLine = addBubble("bot", msg.text, "Bot");
+          } else if (msg.type === "clear") {
+            // Barge-in: drop the bot audio still queued in the player, at once.
+            if (player !== null) {
+              player.port.postMessage("clear");
+            }
+          } else if (msg.type === "interrupted") {
+            markCutOff(msg.heard);
+          } else if (msg.type === "latency") {
+            addLatency(msg);
+          } else if (msg.type === "error") {
+            addBubble("sys", "Problem in " + msg.stage + ": " + msg.message);
+          } else if (msg.type === "limit") {
+            showNotice(msg.text);
+          }
+          showState();
+        }
+
+        // Mic loudness for the ring: RMS of the 20 ms frame, smoothed so it doesn't flicker.
+        function trackLevel(frame) {
+          const samples = new Int16Array(frame);
+          let sum = 0;
+          for (let i = 0; i < samples.length; i++) {
+            sum += samples[i] * samples[i];
+          }
+          const rms = Math.sqrt(sum / samples.length) / 32768;
+          level = level * 0.7 + Math.min(1, rms * 6) * 0.3;
+          orbEl.style.setProperty(
+            "--level",
+            userSpeaking ? level.toFixed(3) : "0",
+          );
+        }
+
+        async function startCall() {
+          showNotice("");
+          try {
+            // Browser cleans the mic signal for us: echo cancel + noise suppression.
+            micStream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                channelCount: 1,
+                echoCancellation: true,
+                noiseSuppression: true,
+              },
+            });
+          } catch (err) {
+            showNotice("Microphone blocked: " + err.message);
+            return;
+          }
+          const code = codeEl.value.trim();
+          try {
+            localStorage.setItem("demoCode", code);
+          } catch {
+            // private mode: just don't remember it
+          }
+          // Same host as the page. An https page may only open wss://, else the browser blocks it.
+          const wsProtocol =
+            location.protocol === "https:" ? "wss://" : "ws://";
+          socket = new WebSocket(
+            wsProtocol + location.host + "/?code=" + encodeURIComponent(code),
+          );
+          // Binary messages arrive as ArrayBuffer (default is Blob, which needs an extra await).
+          socket.binaryType = "arraybuffer";
+          socket.onmessage = onMessage;
+          socket.onclose = onClose;
+          socket.onopen = async () => {
+            socket.send(JSON.stringify({ type: "hello", from: "browser" }));
+            audioContext = new AudioContext(); // usually 48000 Hz
+            await audioContext.audioWorklet.addModule("/mic-processor.js");
+            await audioContext.audioWorklet.addModule("/player-processor.js");
+            const source = audioContext.createMediaStreamSource(micStream);
+            const mic = new AudioWorkletNode(audioContext, "mic-processor");
+            // Each message = one 20 ms frame (ArrayBuffer, 640 bytes) → one binary WebSocket message.
+            mic.port.onmessage = (e) => {
+              if (socket === null || socket.readyState !== WebSocket.OPEN) {
+                return;
+              }
+              trackLevel(e.data);
+              socket.send(e.data);
+            };
+            // Bot voice: player worklet → speaker. 1 output channel (mono).
+            player = new AudioWorkletNode(audioContext, "player-processor", {
+              outputChannelCount: [1],
+            });
+            player.connect(audioContext.destination);
+            source.connect(mic);
+            // The mic worklet outputs silence. Connecting it keeps the graph pulling audio.
+            mic.connect(audioContext.destination);
+            callStartedAt = Date.now();
+            timerId = setInterval(showTimer, 500);
+            botState = "listening";
+            showState();
+          };
+          callButton.textContent = "End call";
+          callButton.classList.add("end");
+          codeEl.disabled = true;
+          stateEl.textContent = "Connecting…";
+        }
+
+        function showTimer() {
+          const s = Math.floor((Date.now() - callStartedAt) / 1000);
+          const mm = String(Math.floor(s / 60)).padStart(2, "0");
+          const ss = String(s % 60).padStart(2, "0");
+          timerEl.textContent = mm + ":" + ss;
+        }
+
+        function endCall() {
+          if (socket !== null && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: "stop" }));
+            socket.close();
+          }
+        }
+
+        // Every way a call ends (button, limit, wrong code, server gone) lands here.
+        function onClose(event) {
+          if (event.code === 1006) {
+            showNotice(
+              "Lost the connection to the server. Try again in a moment.",
+            );
+          }
+          socket = null;
+          if (micStream !== null) {
+            for (const track of micStream.getTracks()) {
+              track.stop(); // turns off the mic light
+            }
+            micStream = null;
+          }
+          if (audioContext !== null) {
+            audioContext.close();
+            audioContext = null;
+          }
+          player = null;
+          clearInterval(timerId);
+          userSpeaking = false;
+          orbEl.style.setProperty("--level", "0");
+          callButton.textContent = "Start call";
+          callButton.classList.remove("end");
+          codeEl.disabled = false;
+          showState();
+        }
+
+        callButton.addEventListener("click", () => {
+          if (socket === null) {
+            startCall();
+          } else {
+            endCall();
+          }
+        });
+      }
     </script>
   </body>
 </html>

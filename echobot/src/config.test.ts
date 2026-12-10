@@ -24,7 +24,40 @@ describe("readConfig", () => {
       ttsSpeaker: "shubh",
       ttsStream: true, // streaming on by default
       sttStream: true,
+      demoCode: null, // demo guard off locally
+      maxCallSeconds: 0,
+      maxTurns: 0,
+      saveRecordings: true,
     });
+  });
+
+  it("reads the demo guard settings (step 19)", () => {
+    const config = readConfig({
+      ...PROVIDERS,
+      DEMO_CODE: " clinic42 ",
+      MAX_CALL_SECONDS: "180",
+      MAX_TURNS: "20",
+      SAVE_RECORDINGS: "0",
+    });
+    expect(config.demoCode).toBe("clinic42"); // spaces trimmed
+    expect(config.maxCallSeconds).toBe(180);
+    expect(config.maxTurns).toBe(20);
+    expect(config.saveRecordings).toBe(false);
+    expect(() => readConfig({ ...PROVIDERS, MAX_TURNS: "-1" })).toThrow(
+      "MAX_TURNS",
+    );
+  });
+
+  it("a public deploy (REQUIRE_DEMO_CODE=1) refuses to start without a code", () => {
+    expect(() =>
+      readConfig({ ...PROVIDERS, REQUIRE_DEMO_CODE: "1", DEMO_CODE: " " }),
+    ).toThrow("DEMO_CODE is empty");
+    const ok = readConfig({
+      ...PROVIDERS,
+      REQUIRE_DEMO_CODE: "1",
+      DEMO_CODE: "clinic42",
+    });
+    expect(ok.demoCode).toBe("clinic42");
   });
 
   it("reads numbers and the debug flag", () => {

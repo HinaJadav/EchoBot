@@ -126,7 +126,15 @@ describe("CallSession turns", () => {
     const types = sent
       .map((m) => m.type)
       .filter((t) => !t.startsWith("speech") && t !== "state");
-    expect(types).toEqual(["error", "audio", "transcript", "reply", "audio"]);
+    // latency only for turn 2: turn 1 (sorry only) is not counted.
+    expect(types).toEqual([
+      "error",
+      "audio",
+      "transcript",
+      "reply",
+      "audio",
+      "latency",
+    ]);
     expect(sent.find((m) => m.type === "error")?.stage).toBe("stt");
     // The first audio is the English sorry line (1 sample per character).
     expect(sent.find((m) => m.type === "audio")?.samples).toBe(
@@ -561,6 +569,7 @@ describe("CallSession latency (step 16)", () => {
     const spy = vi.spyOn(console, "log").mockImplementation((text: string) => {
       lines.push(text);
     });
+    let sent: Sent[];
     let n = 0;
     const stt: SpeechToText = {
       transcribe: async () => {
@@ -573,7 +582,9 @@ describe("CallSession latency (step 16)", () => {
       },
     };
     try {
-      const { session } = await runCallWithSession(stt);
+      const result = await runCallWithSession(stt);
+      sent = result.sent;
+      const session = result.session;
       session.onClose();
       await waitUntil(() => lines.some((l) => l.includes("latency over")));
     } finally {
@@ -590,6 +601,12 @@ describe("CallSession latency (step 16)", () => {
     const stt2 = Number(/stt (\d+)/.exec(turn2 ?? "")?.[1]);
     expect(stt2).toBeGreaterThanOrEqual(60);
     expect(lines).toContain("[call 900] latency over 1 turns (ms):");
+    // Step 18: the browser gets the counted turn only, with every step.
+    const latency = sent.filter((m) => m.type === "latency");
+    expect(latency.length).toBe(1);
+    expect(latency[0]).toMatchObject({ turn: 2, endSilence: 608 });
+    expect(Number(latency[0].wait)).toBeLessThan(50); // turn 1 was already done
+    expect(Number(latency[0].stt)).toBeGreaterThanOrEqual(60);
   });
 });
 
@@ -640,5 +657,55 @@ describe("CallSession barge-in on short words", () => {
   it("the same burst with no words (cough) does not stop it", async () => {
     const sent = await burstOverBot("");
     expect(sent.map((m) => m.type)).not.toContain("clear");
+  });
+});
+
+describe("CallSession demo guard (step 19)", () => {
+  it("MAX_TURNS: the utterance over the limit ends the call and never reaches STT", async () => {
+    let sttCalls = 0;
+    const stt: SpeechToText = {
+      transcribe: async () => {
+        sttCalls += 1;
+        return { text: "hello", lang: "en-IN" };
+      },
+    };
+    const ended: string[] = [];
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((text: string) => {
+      lines.push(text);
+    });
+    const session = new CallSession(905, {
+      vadModel: model,
+      turnOptions: DEFAULT_TURN_OPTIONS,
+      vadDebug: false,
+      stt: stt,
+      sttStream: null,
+      llm: echoLlm,
+      tts: fakeTts,
+      ttsStream: null,
+      send: () => {},
+      sendAudio: () => {},
+      maxTurns: 1,
+      saveRecordings: false,
+      endCall: (reason) => ended.push(reason),
+    });
+    try {
+      // Polite caller, two utterances (as in runCallWithSession).
+      const frames = callFrames();
+      for (const frame of frames.slice(0, UTTERANCE_1_END)) {
+        session.onAudio(frame);
+      }
+      await session.settled();
+      for (const frame of frames.slice(UTTERANCE_1_END)) {
+        session.onAudio(frame);
+      }
+      await session.settled();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(sttCalls).toBe(1); // utterance 2 cost nothing
+    expect(ended).toEqual(["turns"]);
+    // SAVE_RECORDINGS=0: no utt-/reply- WAV written for this call.
+    expect(lines.some((l) => l.includes("saved recordings/"))).toBe(false);
   });
 });

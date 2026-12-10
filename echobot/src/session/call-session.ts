@@ -66,6 +66,10 @@ export type SessionDeps = {
   tts: TextToSpeech; // REST: always there, also the fallback
   ttsStream: StreamingTextToSpeech | null; // null = REST only (TTS_STREAM=0)
   sendAudio: (pcm: Int16Array) => void; // binary message: bot speech, PCM16 16 kHz
+  // Public demo guard (step 19). Left out = no limit, recordings saved (local use).
+  maxTurns?: number; // utterances per call; 0 = no limit
+  saveRecordings?: boolean;
+  endCall?: (reason: "turns") => void; // the server tells the page and closes the socket
 };
 
 // One WebSocket = one CallSession. All per-call data lives here, never in globals.
@@ -104,6 +108,7 @@ export class CallSession {
   private readonly bargeInGuard: BargeInGuard;
   // This utterance was (partly) said while the bot spoke: its words may barge in.
   private overlapped = false;
+  private closed = false; // socket gone: no more provider calls for this call
   // Step 16: the running turn's stopwatch (null between turns), and every finished
   // turn's step times, for the median / p95 table when the call ends.
   private turnTimer: TurnTimer | null = null;
@@ -165,6 +170,11 @@ export class CallSession {
 
   onClose(): void {
     this.log("closed");
+    // Nobody is listening: stop the running turn, so a hang-up stops LLM + TTS spend.
+    this.closed = true;
+    if (this.turnAbort !== null) {
+      this.turnAbort.abort();
+    }
     void this.finish();
     void this.reportLatency();
   }
@@ -245,6 +255,17 @@ export class CallSession {
     this.deps.send({ type: "speech_end" });
     const samples = this.utterance.end();
     this.utteranceCount += 1;
+    const maxTurns = this.deps.maxTurns ?? 0;
+    if (maxTurns > 0 && this.utteranceCount > maxTurns) {
+      // Over the limit: this utterance is never sent to STT (that would cost money).
+      this.log(`turn limit ${maxTurns} reached, ending the call`);
+      if (this.liveStt !== null) {
+        this.liveStt.finish().catch(() => {}); // close the open STT stream
+        this.liveStt = null;
+      }
+      this.deps.endCall?.("turns");
+      return;
+    }
     this.log(`speech_end (${(samples.length / SAMPLE_RATE).toFixed(2)} s)`);
     void this.writeWav(
       `utt-${this.callId}-${this.utteranceCount}.wav`,
@@ -337,6 +358,10 @@ export class CallSession {
     streamed: Promise<Transcript | Error> | null,
     timer: TurnTimer,
   ): Promise<void> {
+    if (this.closed) {
+      this.log(`turn ${turnNumber}: call closed, skipped`);
+      return;
+    }
     this.state.moveTo("thinking");
     this.turnTimer = timer;
     timer.mark("turnStart", performance.now());
@@ -370,6 +395,8 @@ export class CallSession {
       return;
     }
     this.latencies.push(t);
+    // The page draws this as a bar per turn (step 18): the pipeline, visible in a demo.
+    this.deps.send({ type: "latency", turn: turnNumber, ...t });
     this.log(
       `turn ${turnNumber}: latency endSilence ${t.endSilence} + wait ${t.wait} + stt ${t.stt} + llm ${t.llm} + tts ${t.tts} = voice-to-voice ${t.voiceToVoice} ms`,
     );
@@ -615,6 +642,9 @@ export class CallSession {
   }
 
   private async writeWav(name: string, samples: Int16Array): Promise<void> {
+    if (this.deps.saveRecordings === false) {
+      return; // public demo: visitors' voices are not stored
+    }
     const file = path.join(RECORDINGS_DIR, name);
     try {
       await fs.mkdir(RECORDINGS_DIR, { recursive: true });

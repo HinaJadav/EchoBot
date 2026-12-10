@@ -1,0 +1,38 @@
+# Render Blueprint for the echobot demo (Phase G, step 21).
+# Render → New → Blueprint → this repo. Secrets (sync: false) are typed in the dashboard,
+# never committed. Vercel can't run this: it needs a long-lived WebSocket + Silero in memory.
+services:
+  - type: web
+    name: shree-clinic-voice-demo
+    runtime: node
+    plan: free # sleeps when idle: the first visit after a while takes ~30-60 s
+    region: singapore # closest Render region to India
+    rootDir: echobot
+    # tsx (runs the TypeScript) is a devDependency, so include dev packages.
+    buildCommand: npm ci --include=dev
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: SARVAM_BASE_URL
+        value: https://api.sarvam.ai
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api.sarvam.ai/v1
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: sarvam-105b-conversations
+      # Demo guard (step 19): callers type the code; calls are capped; no voices stored.
+      - key: REQUIRE_DEMO_CODE
+        value: "1"
+      - key: DEMO_CODE
+        sync: false
+      - key: MAX_CALL_SECONDS
+        value: "180"
+      - key: MAX_TURNS
+        value: "20"
+      - key: SAVE_RECORDINGS
+        value: "0"
