@@ -1,6 +1,6 @@
 # EchoBot
 
-My step-by-step rebuild of the voice echo bot. Plan and current step: `../docs/progress.md`.
+The voice agent itself: browser page + Node.js server. New here? Start with the [main README](../README.md) (what it is, how it works, quick start). This file is the reference. Build plan and current step: [`../docs/progress.md`](../docs/progress.md).
 
 ## Run
 
@@ -87,7 +87,7 @@ Guard (step 19): wrong code → refused before any call state; calls end after `
 | STT stream | `wss://…/speech-to-text-realtime/ws?language_code=auto&model=saaras:v4&endpointing=manual&encoding=linear16&sample_rate=16000`; send `speech_start`, `{"event":"audio_input","audio":b64}`…, `speech_end`; get `transcript.final {text, language}` |
 | TTS stream | `wss://…/text-to-speech/ws?model=bulbul:v3&send_completion_event=true`; send `config` (`output_audio_codec=linear16`, `speech_sample_rate=16000`), `text`, `flush`; get `audio` (base64 raw PCM) … `event final`                                   |
 
-REST (STT, TTS) works with a real key (Phase C, 3 turns). Streams: mock only so far. `STT_STREAM=0` / `TTS_STREAM=0` in `.env` switch back to REST.
+REST and streams (STT, TTS) both work with a real key (browser, 3 and 6 turns). The stream → REST fallback is proven on the mock only. `STT_STREAM=0` / `TTS_STREAM=0` in `.env` switch back to REST.
 
 Errors come back as `{"error":{"message","code"}}`; `checkOk` puts `message` in the log.
 
