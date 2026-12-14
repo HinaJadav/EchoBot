@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codeAllowed, codeFromUrl } from "./guard.js";
+import { codeAllowed, codeFromUrl, pathFromUrl } from "./guard.js";
 
 describe("codeFromUrl", () => {
   it("reads ?code= from the socket URL", () => {
@@ -13,6 +13,14 @@ describe("codeFromUrl", () => {
   it("no code → null", () => {
     expect(codeFromUrl("/")).toBeNull();
     expect(codeFromUrl(undefined)).toBeNull();
+  });
+});
+
+describe("pathFromUrl", () => {
+  it("a shared link with a code still finds the page", () => {
+    expect(pathFromUrl("/?code=clinic42")).toBe("/");
+    expect(pathFromUrl("/pcm-play.js")).toBe("/pcm-play.js");
+    expect(pathFromUrl(undefined)).toBe("");
   });
 });
 

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "regions": ["bom1"],
+  "functions": {
+    "api/server.ts": {
+      "maxDuration": 300,
+      "includeFiles": "models/silero_vad.onnx",
+      "excludeFiles": "node_modules/onnxruntime-node/bin/napi-v6/{darwin/**,win32/**,linux/arm64/**,linux/x64/libonnxruntime_providers_*}"
+    }
+  }
+}

@@ -13,6 +13,7 @@ node_modules/
 # Tool output
 coverage/
 dist/
+.vercel/
 
 # OS / editor files
 .DS_Store

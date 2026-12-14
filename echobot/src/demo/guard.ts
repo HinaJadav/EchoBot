@@ -27,6 +27,14 @@ export function codeFromUrl(url: string | undefined): string | null {
   return parsed.searchParams.get("code");
 }
 
+// "/?code=abc" → "/". The page lookup must ignore the query, or a shared link gives 404.
+export function pathFromUrl(url: string | undefined): string {
+  if (url === undefined) {
+    return "";
+  }
+  return url.split("?")[0];
+}
+
 // No DEMO_CODE set = open (local use). Otherwise the code must match exactly.
 export function codeAllowed(
   expected: string | null,

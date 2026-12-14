@@ -100,7 +100,7 @@ Phase 0 is done when the checklist at the end of `docs/lessons/lesson-05-echo-bo
 
 ## Phase G: Demo (attractive UI + public link on Render)
 
-Vercel can't host this: it needs a long-lived WebSocket and Silero in memory. One Render web service serves the page and the socket (free tier sleeps when idle, ~30 s cold start). A public link spends the Sarvam key, so the demo is guarded.
+Correction (2026-12-14): Vercel can host this. Its Functions now support WebSockets (max 300 s on Hobby; our calls stop at 180 s). `echobot/vercel.json` + `api/server.ts`: local `vercel build` passes (47 MB) and the built function ran a full turn on the mock; not deployed yet. Render stays as the alternative: one web service serves the page and the socket (free tier sleeps when idle, ~30 s cold start). A public link spends the Sarvam key, so the demo is guarded.
 
 | #   | Step                   | I learn                                                                                                                                                                   | Check it works                                                                               | Status                                       |
 | --- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------- |

@@ -67,9 +67,19 @@ echobot/
 └─ eslint.config.js, tsconfig.json, package.json
 ```
 
-## Deploy the demo (Render)
+## Deploy the demo (Vercel)
 
-Vercel can't run this server (it needs a long-lived WebSocket and Silero in memory). `../render.yaml` describes one Render web service that serves the page and the socket.
+`api/server.ts` exports the same server as a Vercel Function; `public/` is served as static files. `vercel.json` sets the Mumbai region, a 300 s limit (a call is capped at 180 s) and leaves out onnxruntime's GPU files (344 MB → 47 MB, limit 250 MB).
+
+1. Vercel → **Add New → Project** → import this repo → **Root Directory: `echobot`**.
+2. Environment variables: `SARVAM_BASE_URL`, `SARVAM_API_KEY`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DEMO_CODE`, `MAX_CALL_SECONDS=180`, `MAX_TURNS=20`, `SAVE_RECORDINGS=0` (the function's disk is read-only).
+3. Deploy. Share `https://<your-app>.vercel.app/?code=<code>`.
+
+Without `DEMO_CODE` the server refuses to start on Vercel.
+
+## Deploy the demo (Render, alternative)
+
+`../render.yaml` describes one Render web service that serves the page and the socket.
 
 1. Push to GitHub. Render → **New → Blueprint** → pick this repo.
 2. Render asks for the secrets (`sync: false`): `SARVAM_API_KEY`, `LLM_API_KEY` (your Sarvam key) and `DEMO_CODE` (any word you share with viewers). They live only in Render, never in git.

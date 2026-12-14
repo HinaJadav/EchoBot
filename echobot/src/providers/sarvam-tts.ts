@@ -8,11 +8,18 @@ export class SarvamTts implements TextToSpeech {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly speaker: string;
+  private readonly pace: Record<Lang, number>;
 
-  constructor(baseUrl: string, apiKey: string, speaker: string) {
+  constructor(
+    baseUrl: string,
+    apiKey: string,
+    speaker: string,
+    pace: Record<Lang, number>,
+  ) {
     this.baseUrl = baseUrl;
     this.apiKey = apiKey;
     this.speaker = speaker;
+    this.pace = pace;
   }
 
   async synthesize(
@@ -31,6 +38,7 @@ export class SarvamTts implements TextToSpeech {
         language_code: lang,
         model: "bulbul:v3",
         speaker: this.speaker,
+        pace: this.pace[lang], // per language: 1.0 sounds slower in Gujarati than in English
         // Ask for our pipeline's rate. The default is 22050: played as 16 kHz it sounds slow and deep.
         speech_sample_rate: SAMPLE_RATE,
         output_audio_codec: "wav", // WAV header lets us check the rate we really got

@@ -53,8 +53,9 @@ async function readBody(req: http.IncomingMessage): Promise<Buffer> {
 }
 
 // A 300 Hz tone, ~60 ms per character: "speech" you can hear and measure.
-function tone(text: string, rate: number): Int16Array {
-  const seconds = Math.min(0.06 * text.length, 5);
+// pace = speaking speed (Sarvam: 0.5-2.0, default 1): pace 2 = half as long.
+function tone(text: string, rate: number, pace: number): Int16Array {
+  const seconds = Math.min(0.06 * text.length, 5) / pace;
   const samples = new Int16Array(Math.round(seconds * rate));
   for (let i = 0; i < samples.length; i++) {
     samples[i] = Math.round(8000 * Math.sin((2 * Math.PI * 300 * i) / rate));
@@ -231,6 +232,7 @@ export function createMockServer(
       const j = JSON.parse(body.toString()) as Json;
       const text = String(j.text ?? "");
       const rate = Number(j.speech_sample_rate ?? 22050); // real API default
+      const pace = Number(j.pace ?? 1);
       if (text === "" || text.length > 2500 || !j.language_code) {
         log("TTS 400 bad text or language_code");
         sendError(res, 400, "invalid_request_error", "bad text/language_code");
@@ -241,8 +243,15 @@ export function createMockServer(
         sendError(res, 400, "invalid_request_error", `bad rate ${rate}`);
         return;
       }
-      log(`TTS ${j.language_code} ${j.speaker} ${rate} Hz "${text}"`);
-      const samples = tone(text, rate);
+      if (!(pace >= 0.5 && pace <= 2)) {
+        log(`TTS 400 pace ${j.pace}`);
+        sendError(res, 400, "invalid_request_error", `bad pace ${j.pace}`);
+        return;
+      }
+      log(
+        `TTS ${j.language_code} ${j.speaker} ${rate} Hz pace ${pace} "${text}"`,
+      );
+      const samples = tone(text, rate, pace);
       await wait((samples.length / rate / MOCK_TTS_SPEED) * 1000);
       const wav = encodeWav(samples, rate);
       sendJson(res, 200, {
@@ -421,10 +430,13 @@ function ttsStream(ws: WebSocket, url: URL, log: (line: string) => void) {
     if (msg.type === "config") {
       const c = msg.data ?? {};
       const rate = Number(c.speech_sample_rate ?? 22050);
+      const pace = Number(c.pace ?? 1);
       if (!c.language_code || !c.speaker) {
         fail(422, "language_code and speaker are required");
       } else if (!TTS_STREAM_RATES.includes(rate)) {
         fail(400, `bad speech_sample_rate ${rate}`);
+      } else if (!(pace >= 0.5 && pace <= 2)) {
+        fail(422, `bad pace ${c.pace}`);
       } else if (c.output_audio_codec !== "linear16") {
         fail(422, "mock supports output_audio_codec linear16 only");
       } else {
@@ -438,12 +450,13 @@ function ttsStream(ws: WebSocket, url: URL, log: (line: string) => void) {
         return;
       }
       const rate = Number(config.speech_sample_rate);
+      const pace = Number(config.pace ?? 1);
       const text = buffered;
       buffered = "";
       log(
-        `TTS-WS ${url.searchParams.get("model")} ${config.speaker} ${rate} Hz "${text}"`,
+        `TTS-WS ${url.searchParams.get("model")} ${config.language_code} ${config.speaker} ${rate} Hz pace ${pace} "${text}"`,
       );
-      const pcm = Buffer.from(tone(text, rate).buffer);
+      const pcm = Buffer.from(tone(text, rate, pace).buffer);
       for (let i = 0; i < pcm.length; i += TTS_CHUNK_BYTES) {
         const chunk = pcm.subarray(i, i + TTS_CHUNK_BYTES);
         // Each chunk takes its share of generation time, then goes out at once.

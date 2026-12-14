@@ -1,6 +1,6 @@
 # Render Blueprint for the echobot demo (Phase G, step 21).
 # Render → New → Blueprint → this repo. Secrets (sync: false) are typed in the dashboard,
-# never committed. Vercel can't run this: it needs a long-lived WebSocket + Silero in memory.
+# never committed. Alternative to Vercel (echobot/vercel.json).
 services:
   - type: web
     name: shree-clinic-voice-demo

@@ -7,6 +7,7 @@ import {
   CLOSE_CODES,
   codeAllowed,
   LIMIT_TEXT,
+  pathFromUrl,
   type LimitReason,
 } from "./demo/guard.js";
 import { CallSession } from "./session/call-session.js";
@@ -39,6 +40,7 @@ const tts = new SarvamTts(
   config.sarvamBaseUrl,
   config.sarvamApiKey,
   config.ttsSpeaker,
+  config.ttsPace,
 );
 // Streaming STT/TTS, if on. The REST adapters stay: they are the fallback when a stream fails.
 let sttStream: SarvamSttStream | null = null;
@@ -51,13 +53,14 @@ if (config.ttsStream) {
     config.sarvamBaseUrl,
     config.sarvamApiKey,
     config.ttsSpeaker,
+    config.ttsPace,
   );
 }
 console.log(
   `demo guard: code ${config.demoCode === null ? "off" : "on"}, MAX_CALL_SECONDS=${config.maxCallSeconds}, MAX_TURNS=${config.maxTurns}, SAVE_RECORDINGS=${config.saveRecordings ? 1 : 0}`,
 );
 console.log(
-  `providers: STT + TTS ${config.sarvamBaseUrl}, LLM ${config.llmBaseUrl} (${config.llmModel}), STT_STREAM=${config.sttStream ? 1 : 0}, TTS_STREAM=${config.ttsStream ? 1 : 0}`,
+  `providers: STT + TTS ${config.sarvamBaseUrl}, LLM ${config.llmBaseUrl} (${config.llmModel}), STT_STREAM=${config.sttStream ? 1 : 0}, TTS_STREAM=${config.ttsStream ? 1 : 0}, TTS_PACE en/hi/gu=${config.ttsPace["en-IN"]}/${config.ttsPace["hi-IN"]}/${config.ttsPace["gu-IN"]}`,
 );
 // ESM has no __dirname; import.meta.dirname is this file's folder (Node 20.11+).
 const PUBLIC_DIR = path.join(import.meta.dirname, "..", "public");
@@ -86,7 +89,7 @@ const PUBLIC_FILES = new Map([
 
 // 1. HTTP server: hands the browser the page and its scripts.
 const server = http.createServer((req, res) => {
-  const entry = PUBLIC_FILES.get(req.url ?? "");
+  const entry = PUBLIC_FILES.get(pathFromUrl(req.url));
   if (entry === undefined) {
     res.writeHead(404);
     res.end("not found");
@@ -195,6 +198,11 @@ function onListenError(err: NodeJS.ErrnoException): void {
 server.on("error", onListenError);
 wss.on("error", onListenError);
 
-server.listen(config.port, () => {
-  console.log(`open http://localhost:${config.port}`);
-});
+// On Vercel the platform opens the port itself and uses the exported server (api/server.ts).
+if (!config.onVercel) {
+  server.listen(config.port, () => {
+    console.log(`open http://localhost:${config.port}`);
+  });
+}
+
+export default server;

@@ -13,6 +13,7 @@ const PROVIDERS = {
 describe("readConfig", () => {
   it("uses defaults when only the provider settings are set", () => {
     expect(readConfig(PROVIDERS)).toEqual({
+      onVercel: false,
       port: 8080,
       endSilenceMs: 600,
       vadDebug: false,
@@ -22,6 +23,7 @@ describe("readConfig", () => {
       llmApiKey: "mock-key",
       llmModel: "mock-llm",
       ttsSpeaker: "shubh",
+      ttsPace: { "en-IN": 1, "hi-IN": 1, "gu-IN": 1 }, // Sarvam's default
       ttsStream: true, // streaming on by default
       sttStream: true,
       demoCode: null, // demo guard off locally
@@ -29,6 +31,14 @@ describe("readConfig", () => {
       maxTurns: 0,
       saveRecordings: true,
     });
+  });
+
+  it("on Vercel, refuses to start without a demo code", () => {
+    const env = { ...PROVIDERS, VERCEL: "1" };
+    expect(() => readConfig(env)).toThrow("DEMO_CODE is empty");
+    const config = readConfig({ ...env, DEMO_CODE: "clinic42" });
+    expect(config.onVercel).toBe(true);
+    expect(config.demoCode).toBe("clinic42");
   });
 
   it("reads the demo guard settings (step 19)", () => {
@@ -76,6 +86,23 @@ describe("readConfig", () => {
     expect(config.ttsSpeaker).toBe("ritu");
     expect(config.ttsStream).toBe(false);
     expect(config.sttStream).toBe(false);
+  });
+
+  it("reads a TTS pace per language", () => {
+    const config = readConfig({ ...PROVIDERS, TTS_PACE_GU: "1.2" });
+    expect(config.ttsPace).toEqual({ "en-IN": 1, "hi-IN": 1, "gu-IN": 1.2 });
+  });
+
+  it("throws on a TTS pace outside 0.5-2.0 or not a number", () => {
+    expect(() => readConfig({ ...PROVIDERS, TTS_PACE_GU: "2.5" })).toThrow(
+      'TTS_PACE_GU must be a number 0.5-2, got "2.5"',
+    );
+    expect(() => readConfig({ ...PROVIDERS, TTS_PACE_HI: "fast" })).toThrow(
+      "TTS_PACE_HI",
+    );
+    expect(() => readConfig({ ...PROVIDERS, TTS_PACE_EN: "" })).toThrow(
+      "TTS_PACE_EN",
+    );
   });
 
   it("throws on a PORT that is not a valid port", () => {

@@ -15,11 +15,18 @@ export class SarvamTtsStream implements StreamingTextToSpeech {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly speaker: string;
+  private readonly pace: Record<Lang, number>;
 
-  constructor(baseUrl: string, apiKey: string, speaker: string) {
+  constructor(
+    baseUrl: string,
+    apiKey: string,
+    speaker: string,
+    pace: Record<Lang, number>,
+  ) {
     this.baseUrl = baseUrl;
     this.apiKey = apiKey;
     this.speaker = speaker;
+    this.pace = pace;
   }
 
   stream(
@@ -77,6 +84,7 @@ export class SarvamTtsStream implements StreamingTextToSpeech {
             data: {
               language_code: lang,
               speaker: this.speaker,
+              pace: this.pace[lang], // per language, see config.ts ttsPace
               speech_sample_rate: SAMPLE_RATE, // default is 22050
               // linear16 = raw PCM16, no header, no decoding. Default mp3 would be noise to us.
               output_audio_codec: "linear16",

@@ -12,6 +12,8 @@ import { parseTtsResponse, SarvamTts } from "./sarvam-tts.js";
 import { parseTtsEvent, SarvamTtsStream } from "./sarvam-tts-stream.js";
 
 const oneSecond = new Int16Array(16000);
+// Sarvam's default speed in every language.
+const PACE = { "en-IN": 1, "hi-IN": 1, "gu-IN": 1 };
 
 describe("parsers (no HTTP)", () => {
   it("STT: reads transcript and keeps only our languages", () => {
@@ -115,7 +117,7 @@ describe("adapters against the mock server", () => {
   });
 
   it("TTS returns 16 kHz PCM", async () => {
-    const tts = new SarvamTts(base, MOCK_KEY, "shubh");
+    const tts = new SarvamTts(base, MOCK_KEY, "shubh", PACE);
     const pcm = await tts.synthesize("Hello", "en-IN"); // 5 chars × 60 ms
     expect(pcm.length).toBe(0.3 * 16000);
   });
@@ -139,11 +141,32 @@ describe("adapters against the mock server", () => {
     );
   });
 
+  it("TTS sends the caller's language pace: Gujarati 2.0 = half as long", async () => {
+    const pace = { "en-IN": 1, "hi-IN": 1, "gu-IN": 2 };
+    const tts = new SarvamTts(base, MOCK_KEY, "shubh", pace);
+    const en = await tts.synthesize("Hello", "en-IN");
+    const gu = await tts.synthesize("Hello", "gu-IN");
+    expect(en.length).toBe(0.3 * 16000);
+    expect(gu.length).toBe(0.15 * 16000);
+    const chunks: Int16Array[] = [];
+    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh", pace);
+    await stream.stream("Hello", "gu-IN", (pcm) => chunks.push(pcm));
+    expect(concatPcm(chunks).length).toBe(0.15 * 16000);
+  });
+
+  it("TTS with a pace outside 0.5-2.0 fails with a readable error", async () => {
+    const pace = { "en-IN": 3, "hi-IN": 1, "gu-IN": 1 };
+    const tts = new SarvamTts(base, MOCK_KEY, "shubh", pace);
+    await expect(tts.synthesize("Hello", "en-IN")).rejects.toThrow(
+      "TTS failed: HTTP 400 bad pace 3",
+    );
+  });
+
   it("TTS stream gives 16 kHz PCM in chunks, same audio as REST", async () => {
-    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh");
+    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh", PACE);
     const chunks: Int16Array[] = [];
     await stream.stream("Hello", "en-IN", (pcm) => chunks.push(pcm));
-    const rest = await new SarvamTts(base, MOCK_KEY, "shubh").synthesize(
+    const rest = await new SarvamTts(base, MOCK_KEY, "shubh", PACE).synthesize(
       "Hello",
       "en-IN",
     );
@@ -152,7 +175,7 @@ describe("adapters against the mock server", () => {
   });
 
   it("TTS stream with a wrong key fails on the handshake", async () => {
-    const stream = new SarvamTtsStream(base, "wrong", "shubh");
+    const stream = new SarvamTtsStream(base, "wrong", "shubh", PACE);
     await expect(stream.stream("Hello", "en-IN", () => {})).rejects.toThrow(
       "Unexpected server response: 403",
     );
@@ -207,7 +230,7 @@ describe("adapters against the mock server", () => {
   });
 
   it("barge-in stops the TTS stream: rejects, no audio after the abort", async () => {
-    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh");
+    const stream = new SarvamTtsStream(base, MOCK_KEY, "shubh", PACE);
     const controller = new AbortController();
     let chunks = 0;
     // "Hello" × 10 = 3 s of audio = 30 chunks if it ran to the end.

@@ -784,7 +784,10 @@
           const wsProtocol =
             location.protocol === "https:" ? "wss://" : "ws://";
           socket = new WebSocket(
-            wsProtocol + location.host + "/?code=" + encodeURIComponent(code),
+            wsProtocol +
+              location.host +
+              "/api/server?code=" +
+              encodeURIComponent(code),
           );
           // Binary messages arrive as ArrayBuffer (default is Blob, which needs an extra await).
           socket.binaryType = "arraybuffer";
